@@ -1,0 +1,35 @@
+{
+  "listen": "0.0.0.0:18081",
+  "path": "/wisp/",
+  "authorization": {
+    "required": true,
+    "deny_by_default": true,
+    "devices": [
+      { "device_id": "dev-windows-01", "token": "REPLACE_WITH_LONG_RANDOM_DEVICE_TOKEN" },
+      { "device_id": "dev-android-01", "token": "REPLACE_WITH_ANOTHER_LONG_RANDOM_TOKEN" }
+    ]
+  },
+  "policy": {
+    "allowed_targets": [
+      { "ip": "192.168.1.10", "tcp_ports": [22, 8080, 3389] },
+      { "cidr": "192.168.1.0/24", "tcp_ports": [443] }
+    ],
+    "allow_unsafe_targets": false,
+    "allowed_origins": [],
+    "require_origin": false,
+    "dial_timeout_sec": 10,
+    "limits": {
+      "max_streams_per_device": 64,
+      "max_streams_total": 256,
+      "max_connections": 256,
+      "stream_queue_bytes": 262144,
+      "device_queue_bytes": 8388608,
+      "max_frame_bytes": 16777216,
+      "metrics_interval_sec": 30,
+      "heartbeat_interval_sec": 30
+    }
+  },
+  "logging": {
+    "level": "info"
+  }
+}

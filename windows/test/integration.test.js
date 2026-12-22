@@ -1,0 +1,186 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const net = require('node:net');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const { TunnelClient } = require('../src/tunnelClient');
+const { createSocks5Server } = require('../src/socks5');
+const { Logger } = require('../src/logger');
+
+// Full chain: SOCKS5 -> Windows client -> WS -> Linux gateway -> TCP echo.
+// Requires the sibling linux/ implementation to be present in the repo.
+const linuxDir = path.join(__dirname, '..', '..', 'linux', 'src');
+const haveLinux = fs.existsSync(path.join(linuxDir, 'server.js'));
+
+const TOKEN = 'test-device-token-123456';
+
+function waitFor(client, state, timeoutMs = 5000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`timeout waiting for ${state}`)), timeoutMs);
+    const onState = ({ state: s }) => {
+      if (s === state) {
+        clearTimeout(timer);
+        client.off('state', onState);
+        resolve();
+      }
+    };
+    client.on('state', onState);
+    if (client.state === state) {
+      clearTimeout(timer);
+      client.off('state', onState);
+      resolve();
+    }
+  });
+}
+
+function listen(server) {
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
+}
+
+// Minimal SOCKS5 client that performs CONNECT and returns the socket.
+function socks5Connect(proxyPort, targetHost, targetPort) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(proxyPort, '127.0.0.1');
+    let phase = 'greeting';
+    let buf = Buffer.alloc(0);
+    const parts = targetHost.split('.').map(Number);
+
+    socket.on('error', reject);
+    socket.on('connect', () => socket.write(Buffer.from([5, 1, 0])));
+    socket.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (phase === 'greeting' && buf.length >= 2) {
+        assert.equal(buf[0], 5);
+        assert.equal(buf[1], 0);
+        buf = buf.subarray(2);
+        phase = 'reply';
+        const req = Buffer.from([5, 1, 0, 1, ...parts, 0, 0]);
+        req.writeUInt16BE(targetPort, 8);
+        socket.write(req);
+      } else if (phase === 'reply' && buf.length >= 10) {
+        const rep = buf[1];
+        if (rep !== 0) {
+          reject(new Error(`socks5 connect failed rep=${rep}`));
+          socket.destroy();
+          return;
+        }
+        phase = 'done';
+        resolve(socket);
+      }
+    });
+  });
+}
+
+test('end-to-end: SOCKS5 through client and gateway reaches a TCP echo server', { skip: !haveLinux }, async () => {
+  const echoServer = net.createServer((s) => s.pipe(s));
+  const echoPort = await listen(echoServer);
+
+  // Write a gateway config allowing loopback to the echo port.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-tunnel-test-'));
+  const configPath = path.join(tmp, 'config.json');
+  fs.writeFileSync(configPath, JSON.stringify({
+    listen: '127.0.0.1:0',
+    path: '/wisp/',
+    authorization: { required: true, devices: [{ device_id: 'test-win', token: TOKEN }] },
+    policy: {
+      allowed_targets: [{ ip: '127.0.0.1', tcp_ports: [echoPort] }],
+      allow_unsafe_targets: true,
+      dial_timeout_sec: 5,
+    },
+    logging: { level: 'error' },
+  }));
+
+  const { loadConfig } = require(path.join(linuxDir, 'config.js'));
+  const { createLogger } = require(path.join(linuxDir, 'logger.js'));
+  const { createGatewayServer } = require(path.join(linuxDir, 'server.js'));
+
+  const gwConfig = loadConfig(configPath);
+  const gwLogger = createLogger({ level: 'error', version: 'test' });
+  const { server: gwServer } = createGatewayServer({ config: gwConfig, logger: gwLogger });
+  const gwPort = await listen(gwServer);
+
+  const log = new Logger('error');
+  const client = new TunnelClient({
+    entryUrl: `ws://127.0.0.1:${gwPort}`,
+    path: '/wisp/',
+    token: TOKEN,
+    log,
+  });
+  client.connect();
+  await waitFor(client, 'READY');
+
+  const socks = createSocks5Server({ listen: { host: '127.0.0.1', port: 0 }, client, log });
+  await socks.listen();
+  const socksPort = socks.server.address().port;
+
+  const socket = await socks5Connect(socksPort, '127.0.0.1', echoPort);
+  const payload = Buffer.from('hello through the tunnel');
+  const received = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('echo timeout')), 5000);
+    let acc = Buffer.alloc(0);
+    socket.on('data', (d) => {
+      acc = Buffer.concat([acc, d]);
+      if (acc.length >= payload.length) {
+        clearTimeout(timer);
+        resolve(acc);
+      }
+    });
+    socket.write(payload);
+  });
+
+  assert.deepEqual(received.subarray(0, payload.length), payload);
+
+  socket.destroy();
+  await socks.close();
+  client.disconnect();
+  await new Promise((r) => gwServer.close(r));
+  await new Promise((r) => echoServer.close(r));
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('end-to-end: gateway denies a target outside the ACL', { skip: !haveLinux }, async () => {
+  const echoServer = net.createServer((s) => s.pipe(s));
+  const echoPort = await listen(echoServer);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-tunnel-test-'));
+  const configPath = path.join(tmp, 'config.json');
+  fs.writeFileSync(configPath, JSON.stringify({
+    listen: '127.0.0.1:0',
+    authorization: { required: true, devices: [{ device_id: 'test-win', token: TOKEN }] },
+    policy: {
+      allowed_targets: [{ ip: '127.0.0.1', tcp_ports: [1] }], // deliberately not echoPort
+      allow_unsafe_targets: true,
+      dial_timeout_sec: 5,
+    },
+    logging: { level: 'error' },
+  }));
+
+  const { loadConfig } = require(path.join(linuxDir, 'config.js'));
+  const { createLogger } = require(path.join(linuxDir, 'logger.js'));
+  const { createGatewayServer } = require(path.join(linuxDir, 'server.js'));
+
+  const gwConfig = loadConfig(configPath);
+  const { server: gwServer } = createGatewayServer({ config: gwConfig, logger: createLogger({ level: 'error', version: 'test' }) });
+  const gwPort = await listen(gwServer);
+
+  const log = new Logger('error');
+  const client = new TunnelClient({ entryUrl: `ws://127.0.0.1:${gwPort}`, path: '/wisp/', token: TOKEN, log });
+  client.connect();
+  await waitFor(client, 'READY');
+
+  const socks = createSocks5Server({ listen: { host: '127.0.0.1', port: 0 }, client, log });
+  await socks.listen();
+  const socksPort = socks.server.address().port;
+
+  await assert.rejects(socks5Connect(socksPort, '127.0.0.1', echoPort), /socks5 connect failed/);
+
+  await socks.close();
+  client.disconnect();
+  await new Promise((r) => gwServer.close(r));
+  await new Promise((r) => echoServer.close(r));
+  fs.rmSync(tmp, { recursive: true, force: true });
+});

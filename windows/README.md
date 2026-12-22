@@ -1,0 +1,73 @@
+# FN Connect Tunnel · Windows 客户端
+
+Node.js 隧道客户端核心 + 本地控制页(默认浏览器打开,不使用 Electron,不引入 Chromium 运行时)。
+它主动连接 Linux 网关的 `/wisp/`,把本地 SOCKS5 与本地端口映射的目标封成隧道流。
+
+线上协议见 [`../docs/PROTOCOL.md`](../docs/PROTOCOL.md)(二进制帧,大端整数),与 Linux 端保持字节兼容。
+
+## 组成
+
+```
+windows/
+  src/
+    main.js         入口:装配 client / SOCKS5 / 端口映射 / 控制页
+    tunnelClient.js WSS 连接、状态机、重连、多流、序号有序交付
+    socks5.js       本地 SOCKS5 服务(CONNECT)
+    portForward.js  回环端口映射(如 13389 -> 3389)
+    streamBridge.js 本地 socket 与隧道流之间的半关闭桥接
+    protocol.js     消息编解码(与 Linux 端一致)
+    config.js       配置加载
+    logger.js       结构化 JSON 日志(令牌/设备号脱敏)
+    ui/server.js    本地控制页 HTTP 服务
+  public/index.html 控制页
+  config.example.json
+  test/             node:test 单测与端到端集成测试
+```
+
+## 运行
+
+需要 Node.js >= 20。
+
+```powershell
+cd windows
+npm install
+copy config.example.json config.json   # 编辑 entryUrl / portForwards,令牌用环境变量
+$env:FN_TUNNEL_TOKEN = "<设备令牌>"
+node src/main.js --config config.json
+```
+
+打开 <http://127.0.0.1:18090/> 查看状态、连接/断开。
+
+### 配置字段
+
+| 字段 | 说明 |
+| --- | --- |
+| `entryUrl` | 网关 WebSocket 基地址,如 `wss://<应用域名>` |
+| `path` | WebSocket 路径,默认 `/wisp/` |
+| `insecure` | 仅开发用:跳过 TLS 证书校验(默认 `false`,生产禁止) |
+| `deviceToken` | 设备令牌;也可用环境变量 `FN_TUNNEL_TOKEN`(推荐) |
+| `socks5.listen` | 本地 SOCKS5 监听,默认 `127.0.0.1:1080` |
+| `portForwards[]` | `{ listen, target }`,仅监听回环 |
+| `controlUi.listen` | 控制页监听,默认 `127.0.0.1:18090` |
+| `limits.*` | 连接超时、心跳间隔 |
+| `logging.level` | `debug` `info` `warn` `error` |
+
+## 测试
+
+```powershell
+cd windows
+npm install
+npm test
+```
+
+`test/integration.test.js` 会在进程内启动真实的 `../linux` 网关与一个回显 TCP 服务,
+验证 `SOCKS5 -> Windows 客户端 -> WS -> Linux 网关 -> TCP 回显` 整条链路,
+并验证 ACL 之外的目标被拒绝。
+
+## 已实现 / 未实现
+
+- 已实现:SOCKS5 CONNECT、回环端口映射、多流、自动重连(指数退避)、状态机、结构化日志、本地控制页。
+- 未实现(后续阶段):虚拟网卡 TUN(Wintun/tun2socks)、真实 WebView 登录桥、UDP、安装包。
+
+> 登录授权:当前控制页的「打开飞牛登录页」只是占位,真实的内置 WebView 登录桥属后续阶段。
+> 设备令牌由管理员在网关上配置后、通过配置或环境变量提供给客户端。

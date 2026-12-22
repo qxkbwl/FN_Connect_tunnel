@@ -1,0 +1,16 @@
+{
+  "name": "fnconnect-tunnel-windows",
+  "version": "0.1.0",
+  "private": true,
+  "description": "FN Connect HTTPS/WS tunnel client for Windows (Node.js core + local control page)",
+  "main": "src/main.js",
+  "bin": { "fn-tunnel": "src/main.js" },
+  "scripts": {
+    "start": "node src/main.js --config config.json",
+    "test": "node --test"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

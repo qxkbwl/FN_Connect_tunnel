@@ -1,0 +1,19 @@
+{
+  "name": "fn-tunnel-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Linux gateway for the FN Connect HTTPS/WS tunnel",
+  "main": "src/server.js",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js --config config/config.json",
+    "start:example": "node src/server.js --config config/config.example.json",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

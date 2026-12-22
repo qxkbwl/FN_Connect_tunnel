@@ -1,0 +1,15 @@
+{
+  "entryUrl": "wss://your-fnconnect-app.example.com",
+  "path": "/wisp/",
+  "insecure": false,
+  "socks5": { "enabled": true, "listen": "127.0.0.1:1080" },
+  "portForwards": [
+    { "listen": "127.0.0.1:13389", "target": "192.168.1.10:3389" }
+  ],
+  "controlUi": { "listen": "127.0.0.1:18090" },
+  "limits": {
+    "connectTimeoutMs": 10000,
+    "heartbeatMs": 30000
+  },
+  "logging": { "level": "info" }
+}

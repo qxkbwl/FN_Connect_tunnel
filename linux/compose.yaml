@@ -1,0 +1,24 @@
+services:
+  gateway:
+    build: .
+    image: fn-tunnel-gateway:0.1.0
+    container_name: fn-tunnel-gateway
+    ports:
+      # Bind to the NAS LAN address in production, e.g. NAS_LAN_IP=192.168.1.10.
+      - "${NAS_LAN_IP:-127.0.0.1}:18081:18081/tcp"
+    volumes:
+      - ./config:/app/config:ro
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:18081/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
