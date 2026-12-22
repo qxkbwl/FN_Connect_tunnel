@@ -162,8 +162,11 @@ function normalizeEntry(entry, index) {
   }
   const cidr = parseCidr(target);
   if (!cidr) throw new Error(`policy.allowed_targets[${index}] has invalid address: ${target}`);
-  const ports = normalizePortList(entry.tcp_ports, `allowed_targets[${index}].tcp_ports`);
-  return { ...cidr, ports: new Set(ports), text: target };
+  // No tcp_ports means every port is allowed for this address range.
+  const ports = entry.tcp_ports === undefined
+    ? null
+    : new Set(normalizePortList(entry.tcp_ports, `allowed_targets[${index}].tcp_ports`));
+  return { ...cidr, ports, text: target };
 }
 
 function createAcl(policy = {}) {
@@ -186,7 +189,7 @@ function createAcl(policy = {}) {
     }
     for (const entry of entries) {
       if (entry.family !== addr.family) continue;
-      if (!entry.ports.has(port)) continue;
+      if (entry.ports && !entry.ports.has(port)) continue;
       if (matchPrefix(addr.value, entry.base, entry.prefix, entry.bits)) {
         return { allowed: true, reason: null, detail: null };
       }
@@ -201,7 +204,13 @@ function createAcl(policy = {}) {
   return {
     check,
     allowUnsafe,
-    entries: entries.map((e) => ({ family: e.family, base: e.base, prefix: e.prefix, ports: [...e.ports], text: e.text })),
+    entries: entries.map((e) => ({
+      family: e.family,
+      base: e.base,
+      prefix: e.prefix,
+      ports: e.ports ? [...e.ports] : 'all',
+      text: e.text,
+    })),
   };
 }
 

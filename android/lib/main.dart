@@ -4,6 +4,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:webview_flutter/webview_flutter.dart';
 
@@ -41,9 +42,11 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  final _entryUrl = TextEditingController(text: 'wss://example.invalid/');
+  // Debug builds pre-fill the LAN test gateway; release builds never ship it.
+  static const _devToken = 'test-token-please-change-123456';
+  final _entryUrl = TextEditingController(text: 'ws://192.168.1.10:18081/');
   final _path = TextEditingController(text: '/wisp/');
-  final _token = TextEditingController();
+  final _token = TextEditingController(text: kDebugMode ? _devToken : '');
   final _socks5Host = TextEditingController(text: '127.0.0.1');
   final _socks5Port = TextEditingController(text: '1080');
   final _vpnRoutes = TextEditingController(text: '192.168.1.0/24');
@@ -83,7 +86,9 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       _entryUrl.text = config.entryUrl;
       _path.text = config.path;
-      _token.text = config.deviceToken;
+      if (config.deviceToken.isNotEmpty || !kDebugMode) {
+        _token.text = config.deviceToken;
+      }
       _socks5Host.text = config.socks5Host;
       _socks5Port.text = '${config.socks5Port}';
       _socks5Enabled = config.socks5Enabled;
@@ -682,7 +687,7 @@ class _HomePageState extends State<HomePage> {
       title: 'FN Connect 登录',
       children: [
         Text(
-          '这是占位的登录流程：打开 fnnas.com 的网页登录，登录成功后仍需手动把设备令牌填入上面的「设备令牌」。'
+          '这是占位的登录流程：打开飞牛登录页完成网页登录，登录成功后仍需手动把设备令牌填入上面的「设备令牌」。'
           '真实的 FN Connect 授权接口尚未确定，后续会替换为自动获取令牌。',
           style: theme.textTheme.bodySmall,
         ),
@@ -827,8 +832,8 @@ class _ForwardDialogState extends State<_ForwardDialog> {
 }
 
 /// Placeholder FN Connect login. The real authorization flow is still to be
-/// defined; for now the user logs in on fnnas.com and copies the device token
-/// into the configuration form.
+/// defined; for now the user logs in on the FN Connect page and copies the
+/// device token into the configuration form.
 class LoginWebViewPage extends StatefulWidget {
   const LoginWebViewPage({super.key});
 
@@ -844,7 +849,7 @@ class _LoginWebViewPageState extends State<LoginWebViewPage> {
     super.initState();
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..loadRequest(Uri.parse('https://fnnas.com'));
+      ..loadRequest(Uri.parse('https://5ddd.com/example-fn-id'));
   }
 
   @override
@@ -858,7 +863,7 @@ class _LoginWebViewPageState extends State<LoginWebViewPage> {
             color: Theme.of(context).colorScheme.secondaryContainer,
             padding: const EdgeInsets.all(12),
             child: const Text(
-              '占位流程：在此完成 fnnas.com 登录后，把设备令牌复制到配置页。'
+              '占位流程：在此完成飞牛登录后，把设备令牌复制到配置页。'
               '真实 FN Connect 授权接口待定，届时会自动回填令牌。',
             ),
           ),

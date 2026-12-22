@@ -92,7 +92,7 @@ class PortForwardConfig {
 
 class AppConfig {
   const AppConfig({
-    this.entryUrl = 'wss://example.invalid/',
+    this.entryUrl = 'ws://192.168.1.10:18081/',
     this.path = '/wisp/',
     this.deviceToken = '',
     this.insecure = false,
@@ -186,12 +186,14 @@ class AppConfig {
     );
   }
 
-  // deviceToken is deliberately not persisted: it stays in memory for the
-  // session only, so it never lands in plaintext preferences or backups.
-  // insecure is not persisted either; it is a per-session debug switch.
+  // deviceToken is persisted so the app reconnects after a restart without
+  // retyping it. It lives in app-private shared_preferences; a keystore-backed
+  // store is the planned upgrade. insecure is not persisted; it is a
+  // per-session debug switch.
   Map<String, Object?> toJson() => {
         'entryUrl': entryUrl,
         'path': path,
+        'deviceToken': deviceToken,
         'socks5': {
           'enabled': socks5Enabled,
           'host': socks5Host,
@@ -207,8 +209,9 @@ class AppConfig {
     final socks5Map = socks5 is Map ? socks5 : const {};
     final forwards = json['portForwards'];
     return AppConfig(
-      entryUrl: '${json['entryUrl'] ?? 'wss://example.invalid/'}',
+      entryUrl: '${json['entryUrl'] ?? 'ws://192.168.1.10:18081/'}',
       path: '${json['path'] ?? '/wisp/'}',
+      deviceToken: '${json['deviceToken'] ?? ''}',
       socks5Enabled: socks5Map['enabled'] != false,
       socks5Host: '${socks5Map['host'] ?? '127.0.0.1'}',
       socks5Port: (socks5Map['port'] as num?)?.toInt() ?? 1080,

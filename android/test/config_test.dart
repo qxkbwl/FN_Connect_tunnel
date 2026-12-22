@@ -10,7 +10,7 @@ void main() {
     expect(() => parseHostPort('127.0.0.1:70000'), throwsFormatException);
   });
 
-  test('json roundtrip does not persist the token or insecure switch', () {
+  test('json roundtrip persists the token but not the insecure switch', () {
     const config = AppConfig(
       entryUrl: 'wss://gw.example.com',
       path: '/wisp/',
@@ -30,13 +30,13 @@ void main() {
     );
 
     final json = config.toJson();
-    expect(json.containsKey('deviceToken'), isFalse);
+    expect(json['deviceToken'], 'device-token');
     expect(json.containsKey('insecure'), isFalse);
 
     final restored = AppConfig.fromJson(json);
     expect(restored.entryUrl, config.entryUrl);
     expect(restored.path, config.path);
-    expect(restored.deviceToken, isEmpty);
+    expect(restored.deviceToken, 'device-token');
     expect(restored.insecure, isFalse);
     expect(restored.socks5Enabled, isFalse);
     expect(restored.socks5Host, '0.0.0.0');

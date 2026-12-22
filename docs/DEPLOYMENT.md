@@ -81,4 +81,4 @@ ssh nas "docker rm -f fn-tunnel-gateway"   # 停止并删除
 ## 6. 待办
 
 - FN Connect 外部 HTTPS 入口需要用户自己的 FN Connect 应用域名并在 fnOS 里配置映射到 18081，Windows 客户端把 `entryUrl` 改成 `wss://<应用域名>` 即可（`ws://` 只用于局域网直连测试）。
-- 设备令牌目前由用户手动配置；FN 账号授权的真实接口尚未确认，客户端登录页只是打开 `fnnas.com` 的 WebView 占位。
+- 设备令牌目前由用户手动配置；FN 账号授权的真实接口尚未确认，客户端登录页只是打开 FN Connect 入口（`https://5ddd.com/example-fn-id`）的 WebView 占位。

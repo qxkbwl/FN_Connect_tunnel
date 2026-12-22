@@ -58,10 +58,11 @@ The form on the home page stores its values on the device with
   Starting it requires a connected gateway and the SOCKS5 listener, and the
   first start shows Android's VPN consent dialog.
 
-The login card opens `https://fnnas.com` in a WebView. The device token is
-still entered manually: the FN Connect login flow is not wired up yet, because
-the token exchange depends on the gateway deployment. The WebView is a
-placeholder for that flow.
+The login card opens the FN Connect entry
+`https://5ddd.com/example-fn-id` in a WebView. The device
+token is still entered manually: the FN Connect login flow is not wired up
+yet, because the token exchange depends on the gateway deployment. The
+WebView is a placeholder for that flow.
 
 Cleartext traffic is enabled in the manifest so a local `ws://` gateway can be
 used during development; use `wss://` outside a trusted network.
