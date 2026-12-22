@@ -1,9 +1,14 @@
 'use strict';
 
-// Bridge a local TCP socket to a tunnel ClientStream with proper half-close.
+// Bridge a local TCP socket to a tunnel ClientStream with proper half-close
+// and backpressure in both directions.
 function bridgeSocketToStream(socket, stream, log) {
   let socketEnded = false;
   let streamEnded = false;
+  let outboundPaused = false;
+  let inboundPaused = false;
+
+  const client = stream.client;
 
   const cleanup = (reason) => {
     if (!socket.destroyed) socket.destroy();
@@ -11,7 +16,17 @@ function bridgeSocketToStream(socket, stream, log) {
   };
 
   socket.on('data', (chunk) => {
-    stream.write(chunk);
+    const ok = stream.write(chunk);
+    if (!ok && !outboundPaused) {
+      // The tunnel cannot send yet (gateway credit / bounded queue): stop
+      // reading from the local socket until the stream drains.
+      outboundPaused = true;
+      socket.pause();
+      stream.once('drain', () => {
+        outboundPaused = false;
+        if (!socket.destroyed) socket.resume();
+      });
+    }
   });
 
   socket.on('end', () => {
@@ -29,11 +44,16 @@ function bridgeSocketToStream(socket, stream, log) {
   });
 
   stream.on('data', (bytes) => {
-    if (!socket.destroyed) {
-      const ok = socket.write(bytes);
-      if (!ok) {
-        socket.once('drain', () => {});
-      }
+    if (socket.destroyed) return;
+    if (!socket.write(bytes) && !inboundPaused) {
+      // The local consumer is slow: pause the whole WS until it drains. All
+      // streams share one socket, so the client keeps a pause counter.
+      inboundPaused = true;
+      client?._pauseInbound?.();
+      socket.once('drain', () => {
+        inboundPaused = false;
+        client?._resumeInbound?.();
+      });
     }
   });
 
@@ -43,6 +63,10 @@ function bridgeSocketToStream(socket, stream, log) {
   });
 
   stream.on('close', (reason) => {
+    if (inboundPaused) {
+      inboundPaused = false;
+      client?._resumeInbound?.();
+    }
     if (!socket.destroyed) socket.destroy();
     log?.debug('stream.bridge_closed', { reason, socketEnded });
   });

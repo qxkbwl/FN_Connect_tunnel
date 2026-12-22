@@ -24,7 +24,7 @@ function readBody(req) {
   });
 }
 
-function createControlServer({ listen, config, client, log, tun = null }) {
+function createControlServer({ listen, config, client, log, tun = null, failures = [] }) {
   const pagePath = path.join(__dirname, '..', '..', 'public', 'index.html');
 
   // The control plane only ever answers requests addressed to loopback. Comparing
@@ -72,6 +72,7 @@ function createControlServer({ listen, config, client, log, tun = null }) {
           target: `${f.target.host}:${f.target.port}`,
         })),
         tun: tun ? tun.status : null,
+        failures,
       }));
       return;
     }

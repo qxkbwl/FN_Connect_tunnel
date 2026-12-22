@@ -138,7 +138,8 @@ function assertEntryNotCaptured(routes, entryHost) {
   }
 }
 
-function routeArgs(action, cidr, ifName) {  const { addr, prefix, family } = parseCidr(cidr);
+function routeArgs(action, cidr, ifName) {
+  const { addr, prefix, family } = parseCidr(cidr);
   const v = family === 6 ? 6 : 4;
   const nexthop = family === 6 ? '::' : '0.0.0.0';
   return [

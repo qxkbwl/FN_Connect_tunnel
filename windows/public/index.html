@@ -37,6 +37,12 @@
     </div>
   </div>
 
+  <div class="card" id="failuresCard" style="display:none; border-color:#c62828;">
+    <div style="margin-bottom:8px; color:#c62828;">启动失败</div>
+    <dl id="failures"></dl>
+    <p class="hint">端口被占用或地址无效时会列在这里；其他已成功的组件仍在运行。</p>
+  </div>
+
   <div class="card">
     <dl>
       <dt>入口</dt><dd id="entry">—</dd>
@@ -97,6 +103,9 @@
         } else {
           f.innerHTML = '<dt>—</dt><dd>无</dd>';
         }
+        const fails = s.failures || [];
+        $('failuresCard').style.display = fails.length ? 'block' : 'none';
+        $('failures').innerHTML = fails.map(f => `<dt>${f.component}</dt><dd>${f.error}</dd>`).join('');
         const t = s.tun;
         $('tunState').textContent = t
           ? (t.running ? `运行中 (pid ${t.pid})` : (t.lastError ? `未运行: ${t.lastError}` : '未运行'))

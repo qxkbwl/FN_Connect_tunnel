@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const net = require('node:net');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -133,6 +134,76 @@ test('end-to-end: SOCKS5 through client and gateway reaches a TCP echo server', 
   });
 
   assert.deepEqual(received.subarray(0, payload.length), payload);
+
+  socket.destroy();
+  await socks.close();
+  client.disconnect();
+  await new Promise((r) => gwServer.close(r));
+  await new Promise((r) => echoServer.close(r));
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('end-to-end: a multi-megabyte transfer survives credit backpressure', { skip: !haveLinux }, async () => {
+  const echoServer = net.createServer((s) => s.pipe(s));
+  const echoPort = await listen(echoServer);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-tunnel-test-'));
+  const configPath = path.join(tmp, 'config.json');
+  fs.writeFileSync(configPath, JSON.stringify({
+    listen: '127.0.0.1:0',
+    path: '/wisp/',
+    authorization: { required: true, devices: [{ device_id: 'test-win', token: TOKEN }] },
+    policy: {
+      allowed_targets: [{ ip: '127.0.0.1', tcp_ports: [echoPort] }],
+      allow_unsafe_targets: true,
+      dial_timeout_sec: 5,
+    },
+    logging: { level: 'error' },
+  }));
+
+  const { loadConfig } = require(path.join(linuxDir, 'config.js'));
+  const { createLogger } = require(path.join(linuxDir, 'logger.js'));
+  const { createGatewayServer } = require(path.join(linuxDir, 'server.js'));
+
+  const gwServer = createGatewayServer({
+    config: loadConfig(configPath),
+    logger: createLogger({ level: 'error', version: 'test' }),
+  }).server;
+  const gwPort = await listen(gwServer);
+
+  const log = new Logger('error');
+  const client = new TunnelClient({
+    entryUrl: `ws://127.0.0.1:${gwPort}`,
+    path: '/wisp/',
+    token: TOKEN,
+    log,
+  });
+  client.connect();
+  await waitFor(client, 'READY');
+
+  const socks = createSocks5Server({ listen: { host: '127.0.0.1', port: 0 }, client, log });
+  await socks.listen();
+  const socket = await socks5Connect(socks.server.address().port, '127.0.0.1', echoPort);
+
+  const payload = crypto.randomBytes(2 * 1024 * 1024);
+  const expected = crypto.createHash('sha256').update(payload).digest('hex');
+  const received = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('echo timeout')), 30000);
+    const hash = crypto.createHash('sha256');
+    let total = 0;
+    socket.on('data', (d) => {
+      hash.update(d);
+      total += d.length;
+      if (total >= payload.length) {
+        clearTimeout(timer);
+        resolve({ total, sha: hash.digest('hex') });
+      }
+    });
+    socket.write(payload);
+  });
+
+  assert.equal(received.total, payload.length);
+  assert.equal(received.sha, expected);
 
   socket.destroy();
   await socks.close();

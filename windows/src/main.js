@@ -22,6 +22,7 @@ async function main() {
     limits: {
       connectTimeoutMs: config.limits.connectTimeoutMs,
       heartbeatMs: config.limits.heartbeatMs,
+      streamQueueBytes: config.limits.streamQueueBytes,
     },
     log,
   });
@@ -30,23 +31,39 @@ async function main() {
   client.on('error', (err) => log.warn('client.error', { error: err.message }));
 
   const cleanup = [];
+  const failures = [];
+  const fail = (component, err) => {
+    failures.push({ component, error: err.message });
+    log.error('component.listen_failed', { component, error: err.message });
+  };
 
+  let socks = null;
   if (config.socks5.enabled) {
-    const socks = createSocks5Server({ listen: config.socks5, client, log });
-    await socks.listen();
-    cleanup.push(() => socks.close());
+    try {
+      socks = createSocks5Server({ listen: config.socks5, client, log });
+      await socks.listen();
+      cleanup.push(() => socks.close());
+    } catch (err) {
+      socks = null;
+      fail('socks5', err);
+    }
   }
 
   for (const fwd of config.portForwards) {
-    const pf = createPortForward({ listen: fwd.listen, target: fwd.target, client, log });
-    await pf.listen();
-    cleanup.push(() => pf.close());
+    const label = `portForward ${fwd.listen.host}:${fwd.listen.port}`;
+    try {
+      const pf = createPortForward({ listen: fwd.listen, target: fwd.target, client, log });
+      await pf.listen();
+      cleanup.push(() => pf.close());
+    } catch (err) {
+      fail(label, err);
+    }
   }
 
   let tun = null;
   if (config.tun.enabled) {
-    if (!config.socks5.enabled) {
-      log.warn('tun.disabled', { reason: 'socks5 must be enabled for TUN' });
+    if (!socks) {
+      log.warn('tun.disabled', { reason: 'socks5 must be listening for TUN' });
     } else {
       let entryHost = '';
       try { entryHost = new URL(config.entryUrl).hostname; } catch {}
@@ -66,9 +83,20 @@ async function main() {
     }
   }
 
-  const control = createControlServer({ listen: config.controlUi, config, client, log, tun });
-  await control.listen();
-  cleanup.push(() => control.close());
+  let control = null;
+  try {
+    control = createControlServer({ listen: config.controlUi, config, client, log, tun, failures });
+    await control.listen();
+    cleanup.push(() => control.close());
+  } catch (err) {
+    control = null;
+    fail('controlUi', err);
+  }
+
+  if (cleanup.length === 0) {
+    log.error('app.no_listeners', { failures });
+    process.exit(1);
+  }
 
   client.connect();
 
