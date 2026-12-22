@@ -10,7 +10,7 @@ void main() {
     expect(() => parseHostPort('127.0.0.1:70000'), throwsFormatException);
   });
 
-  test('json roundtrip', () {
+  test('json roundtrip does not persist the token or insecure switch', () {
     const config = AppConfig(
       entryUrl: 'wss://gw.example.com',
       path: '/wisp/',
@@ -19,6 +19,7 @@ void main() {
       socks5Enabled: false,
       socks5Host: '0.0.0.0',
       socks5Port: 2080,
+      socks5AllowLan: true,
       heartbeatSeconds: 15,
       portForwards: [
         PortForwardConfig(
@@ -28,14 +29,19 @@ void main() {
       ],
     );
 
-    final restored = AppConfig.fromJson(config.toJson());
+    final json = config.toJson();
+    expect(json.containsKey('deviceToken'), isFalse);
+    expect(json.containsKey('insecure'), isFalse);
+
+    final restored = AppConfig.fromJson(json);
     expect(restored.entryUrl, config.entryUrl);
     expect(restored.path, config.path);
-    expect(restored.deviceToken, config.deviceToken);
-    expect(restored.insecure, isTrue);
+    expect(restored.deviceToken, isEmpty);
+    expect(restored.insecure, isFalse);
     expect(restored.socks5Enabled, isFalse);
     expect(restored.socks5Host, '0.0.0.0');
     expect(restored.socks5Port, 2080);
+    expect(restored.socks5AllowLan, isTrue);
     expect(restored.heartbeatSeconds, 15);
     expect(restored.portForwards, hasLength(1));
     expect(restored.portForwards.single.listen, const HostPort(host: '127.0.0.1', port: 13389));
@@ -54,6 +60,19 @@ void main() {
     expect(const AppConfig(entryUrl: 'https://gw.example.com').validate(), isNotNull);
     expect(const AppConfig(entryUrl: '').validate(), isNotNull);
     expect(const AppConfig(entryUrl: 'wss://gw', socks5Port: 0).validate(), isNotNull);
+    // A no-auth SOCKS5 listener needs an explicit opt-in to leave loopback.
+    expect(
+      const AppConfig(entryUrl: 'wss://gw', socks5Host: '0.0.0.0').validate(),
+      isNotNull,
+    );
+    expect(
+      const AppConfig(
+        entryUrl: 'wss://gw',
+        socks5Host: '0.0.0.0',
+        socks5AllowLan: true,
+      ).validate(),
+      isNull,
+    );
     expect(
       const AppConfig(
         entryUrl: 'wss://gw',

@@ -6,7 +6,13 @@
 
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:shared_preferences/shared_preferences.dart';
+
+bool isLoopbackHost(String host) {
+  final h = host.trim().toLowerCase();
+  return h == '127.0.0.1' || h == 'localhost' || h == '::1' || h == '[::1]';
+}
 
 class HostPort {
   const HostPort({required this.host, required this.port});
@@ -93,6 +99,7 @@ class AppConfig {
     this.socks5Enabled = true,
     this.socks5Host = '127.0.0.1',
     this.socks5Port = 1080,
+    this.socks5AllowLan = false,
     this.heartbeatSeconds = 30,
     this.portForwards = const [],
   });
@@ -106,6 +113,7 @@ class AppConfig {
   final bool socks5Enabled;
   final String socks5Host;
   final int socks5Port;
+  final bool socks5AllowLan;
   final int heartbeatSeconds;
   final List<PortForwardConfig> portForwards;
 
@@ -132,10 +140,16 @@ class AppConfig {
     if (uri == null || (uri.scheme != 'ws' && uri.scheme != 'wss')) {
       return '网关地址必须以 ws:// 或 wss:// 开头';
     }
+    if (uri.scheme == 'ws' && !kDebugMode) {
+      return '非调试构建必须使用 wss://（ws:// 会明文传输设备令牌）';
+    }
     if (uri.host.isEmpty) return '网关地址缺少主机名';
     if (socks5Enabled) {
       if (socks5Host.trim().isEmpty) return 'SOCKS5 监听地址不能为空';
       if (socks5Port < 1 || socks5Port > 65535) return 'SOCKS5 端口无效';
+      if (!socks5AllowLan && !isLoopbackHost(socks5Host)) {
+        return 'SOCKS5 监听地址默认仅允许回环地址；如需局域网访问，请先开启“允许局域网访问”';
+      }
     }
     for (final f in portForwards) {
       if (f.listen.port < 1 || f.listen.port > 65535) {
@@ -154,6 +168,7 @@ class AppConfig {
     bool? socks5Enabled,
     String? socks5Host,
     int? socks5Port,
+    bool? socks5AllowLan,
     int? heartbeatSeconds,
     List<PortForwardConfig>? portForwards,
   }) {
@@ -165,20 +180,23 @@ class AppConfig {
       socks5Enabled: socks5Enabled ?? this.socks5Enabled,
       socks5Host: socks5Host ?? this.socks5Host,
       socks5Port: socks5Port ?? this.socks5Port,
+      socks5AllowLan: socks5AllowLan ?? this.socks5AllowLan,
       heartbeatSeconds: heartbeatSeconds ?? this.heartbeatSeconds,
       portForwards: portForwards ?? this.portForwards,
     );
   }
 
+  // deviceToken is deliberately not persisted: it stays in memory for the
+  // session only, so it never lands in plaintext preferences or backups.
+  // insecure is not persisted either; it is a per-session debug switch.
   Map<String, Object?> toJson() => {
         'entryUrl': entryUrl,
         'path': path,
-        'deviceToken': deviceToken,
-        'insecure': insecure,
         'socks5': {
           'enabled': socks5Enabled,
           'host': socks5Host,
           'port': socks5Port,
+          'allowLan': socks5AllowLan,
         },
         'heartbeatSeconds': heartbeatSeconds,
         'portForwards': [for (final f in portForwards) f.toJson()],
@@ -191,11 +209,10 @@ class AppConfig {
     return AppConfig(
       entryUrl: '${json['entryUrl'] ?? 'wss://example.invalid/'}',
       path: '${json['path'] ?? '/wisp/'}',
-      deviceToken: '${json['deviceToken'] ?? ''}',
-      insecure: json['insecure'] == true,
       socks5Enabled: socks5Map['enabled'] != false,
       socks5Host: '${socks5Map['host'] ?? '127.0.0.1'}',
       socks5Port: (socks5Map['port'] as num?)?.toInt() ?? 1080,
+      socks5AllowLan: socks5Map['allowLan'] == true,
       heartbeatSeconds: (json['heartbeatSeconds'] as num?)?.toInt() ?? 30,
       portForwards: forwards is List
           ? [

@@ -7,6 +7,8 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kDebugMode;
+
 import 'protocol.dart';
 
 const int maxChunkBytes = 64 * 1024;
@@ -87,8 +89,16 @@ class ClientStream {
 
   final Completer<void> _openCompleter = Completer<void>();
   final Completer<String> _doneCompleter = Completer<String>();
-  final StreamController<Uint8List> _dataController =
-      StreamController<Uint8List>();
+  late final StreamController<Uint8List> _dataController =
+      StreamController<Uint8List>(
+    onPause: () => _downstreamPaused = true,
+    onResume: () {
+      _downstreamPaused = false;
+      _flushCredit();
+    },
+  );
+  bool _downstreamPaused = false;
+  int _pendingCredit = 0;
   final StreamController<void> _finController = StreamController<void>();
   final StreamController<int> _creditController =
       StreamController<int>.broadcast();
@@ -189,10 +199,18 @@ class ClientStream {
     }
     seqInExpected = (seqInExpected + 1) & 0xffffffff;
     _dataController.add(bytes);
-    // Return flow-control credit to the gateway.
-    client._sendBytes(
-      encodeCredit(streamId: streamId, bytes: bytes.length),
-    );
+    // Return flow-control credit only once the consumer has taken the bytes.
+    // While the downstream subscription is paused, credit is withheld, which
+    // stops the gateway from sending more and bounds buffering per stream.
+    _pendingCredit += bytes.length;
+    _flushCredit();
+  }
+
+  void _flushCredit() {
+    if (closed || _downstreamPaused || _pendingCredit == 0) return;
+    final n = _pendingCredit;
+    _pendingCredit = 0;
+    client._sendBytes(encodeCredit(streamId: streamId, bytes: n));
   }
 
   void _onFin() {
@@ -226,6 +244,7 @@ class ClientStream {
       _finController.close();
     }
     _creditController.close();
+    _pendingCredit = 0;
     _sendQueue.clear();
     _queuedBytes = 0;
     if (_drainCompleter != null && !_drainCompleter!.isCompleted) {
@@ -321,7 +340,13 @@ class TunnelClient {
   }
 
   Future<WebSocket> _openWebSocket() {
-    final opening = insecure
+    // Accepting any certificate is a debugging aid only: it is never allowed
+    // in a release build, and the switch is not persisted across sessions.
+    final allowInsecure = insecure && kDebugMode;
+    if (insecure && !kDebugMode) {
+      _log('warn', 'insecure TLS override ignored outside debug builds');
+    }
+    final opening = allowInsecure
         ? () {
             final httpClient = HttpClient()
               ..connectionTimeout = connectTimeout

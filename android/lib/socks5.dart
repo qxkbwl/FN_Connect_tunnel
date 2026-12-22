@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'config.dart' show isLoopbackHost;
 import 'tunnel_client.dart';
 
 /// SOCKS5 reply codes.
@@ -166,12 +167,23 @@ class Socks5Server {
     required TunnelClient client,
     String host = '127.0.0.1',
     int port = 1080,
+    bool allowNonLoopback = false,
     TunnelLogFn? onLog,
   }) async {
+    // A no-auth proxy must not be reachable from the LAN by accident.
+    if (!isLoopbackHost(host) && !allowNonLoopback) {
+      throw ArgumentError(
+        'SOCKS5 监听地址 $host 不是回环地址；需显式允许局域网访问',
+      );
+    }
     final server = await ServerSocket.bind(host, port);
     final socks = Socks5Server._(server, client, onLog);
     server.listen(socks._handle);
-    onLog?.call('info', 'socks5.listening $host:${server.port}');
+    onLog?.call(
+      'info',
+      'socks5.listening $host:${server.port}'
+      '${isLoopbackHost(host) ? '' : ' (LAN-exposed, no auth)'}',
+    );
     return socks;
   }
 

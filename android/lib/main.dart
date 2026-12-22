@@ -47,6 +47,7 @@ class _HomePageState extends State<HomePage> {
   final _heartbeat = TextEditingController(text: '30');
 
   bool _socks5Enabled = true;
+  bool _socks5AllowLan = false;
   bool _insecure = false;
   bool _showToken = false;
   List<PortForwardConfig> _forwards = const [];
@@ -81,6 +82,7 @@ class _HomePageState extends State<HomePage> {
       _socks5Host.text = config.socks5Host;
       _socks5Port.text = '${config.socks5Port}';
       _socks5Enabled = config.socks5Enabled;
+      _socks5AllowLan = config.socks5AllowLan;
       _insecure = config.insecure;
       _heartbeat.text = '${config.heartbeatSeconds}';
       _forwards = config.portForwards;
@@ -110,6 +112,7 @@ class _HomePageState extends State<HomePage> {
       socks5Enabled: _socks5Enabled,
       socks5Host: _socks5Host.text.trim(),
       socks5Port: int.tryParse(_socks5Port.text.trim()) ?? 0,
+      socks5AllowLan: _socks5AllowLan,
       heartbeatSeconds: int.tryParse(_heartbeat.text.trim()) ?? 30,
       portForwards: _forwards,
     );
@@ -198,6 +201,7 @@ class _HomePageState extends State<HomePage> {
           client: client,
           host: config.socks5Host,
           port: config.socks5Port,
+          allowNonLoopback: config.socks5AllowLan,
           onLog: (level, message) => debugPrint('[$level] $message'),
         );
       } catch (err) {
@@ -517,6 +521,13 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
           ],
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('允许局域网访问 SOCKS5'),
+          subtitle: const Text('无认证代理，默认只监听回环地址'),
+          value: _socks5AllowLan,
+          onChanged: (value) => setState(() => _socks5AllowLan = value),
         ),
       ],
     );
