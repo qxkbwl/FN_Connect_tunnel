@@ -2,13 +2,19 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const {
   assertEntryNotCaptured,
   assertRoutesSafe,
   buildHevConfig,
+  HEV_EXE,
   parseCidr,
   routeArgs,
   TunService,
+  verifyVendorBinary,
+  WINTUN_DLL,
 } = require('../src/tun');
 const { DEFAULTS, loadConfig } = require('../src/config');
 
@@ -39,6 +45,27 @@ test('buildHevConfig omits ipv6 when empty and rejects bad input', () => {
   assert.throws(() => buildHevConfig({ mtu: 100 }), /invalid tun\.mtu/);
   assert.throws(() => buildHevConfig({ ipv4: '300.1.1.1' }), /invalid tun\.ipv4/);
   assert.throws(() => buildHevConfig({ socksPort: 0 }), /invalid socks port/);
+});
+
+test('buildHevConfig allowlists the log level', () => {
+  assert.match(buildHevConfig({ logLevel: 'trace' }), /^  log-level: trace$/m);
+  assert.throws(
+    () => buildHevConfig({ logLevel: 'warn\nmisc:\n  injected: true' }),
+    /invalid misc\.log-level/,
+  );
+});
+
+test('verifyVendorBinary pins the shipped hev binaries', () => {
+  assert.doesNotThrow(() => verifyVendorBinary(HEV_EXE));
+  assert.doesNotThrow(() => verifyVendorBinary(WINTUN_DLL));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-tun-hash-'));
+  const tampered = path.join(tmpDir, 'wintun.dll');
+  fs.writeFileSync(tampered, 'not the real binary');
+  try {
+    assert.throws(() => verifyVendorBinary(tampered), /does not match pinned/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('parseCidr validates IPv4 and IPv6 ranges', () => {

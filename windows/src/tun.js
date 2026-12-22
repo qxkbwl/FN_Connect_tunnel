@@ -9,6 +9,7 @@
 // keep using the physical interface.
 
 const { spawn, execFile } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
@@ -17,6 +18,29 @@ const path = require('node:path');
 const VENDOR_DIR = path.join(__dirname, '..', 'vendor', 'hev');
 const HEV_EXE = path.join(VENDOR_DIR, 'hev-socks5-tunnel.exe');
 const WINTUN_DLL = path.join(VENDOR_DIR, 'wintun.dll');
+
+// The TUN process runs elevated, so its binaries are pinned: a swapped file
+// fails closed instead of executing with Administrator rights.
+const VENDOR_SHA256 = {
+  'hev-socks5-tunnel.exe':
+    'E4F3BDBDE1BB7449C31B0C84894BC2C494482B3284A99C021479DBFCF5806578',
+  'wintun.dll': 'E5DA8447DC2C320EDC0FC52FA01885C103DE8C118481F683643CACC3220DAFCE',
+};
+
+function verifyVendorBinary(file) {
+  const expected = VENDOR_SHA256[path.basename(file)];
+  if (!expected) throw new Error(`no pinned hash for ${file}`);
+  const actual = crypto
+    .createHash('sha256')
+    .update(fs.readFileSync(file))
+    .digest('hex')
+    .toUpperCase();
+  if (actual !== expected) {
+    throw new Error(
+      `refusing to run ${path.basename(file)}: SHA-256 ${actual} does not match pinned ${expected}`,
+    );
+  }
+}
 
 function execFileP(file, args, opts = {}) {
   return new Promise((resolve, reject) => {
@@ -132,6 +156,8 @@ function yamlString(value) {
   return `'${s.replace(/'/g, "''")}'`;
 }
 
+const LOG_LEVELS = new Set(['error', 'warn', 'info', 'debug', 'trace']);
+
 function buildHevConfig({
   name = 'FNTunnel',
   mtu = 1500,
@@ -151,6 +177,9 @@ function buildHevConfig({
   if (!Number.isInteger(socksPort) || socksPort < 1 || socksPort > 65535) {
     throw new Error(`invalid socks port: ${socksPort}`);
   }
+  if (!LOG_LEVELS.has(logLevel)) {
+    throw new Error(`invalid misc.log-level: ${JSON.stringify(logLevel)}`);
+  }
   const lines = [
     'tunnel:',
     `  name: ${yamlString(name)}`,
@@ -169,7 +198,7 @@ function buildHevConfig({
     "  udp: 'udp'",
     '',
     'misc:',
-    `  log-level: ${logLevel}`,
+    `  log-level: ${yamlString(logLevel)}`,
   );
   return lines.join('\n') + '\n';
 }
@@ -190,6 +219,17 @@ class TunService {
     this._configPath = null;
     this._addedRoutes = [];
     this._lastError = null;
+    // Serializes start/stop so two transitions can never both own the adapter.
+    this._transition = Promise.resolve();
+  }
+
+  _run(fn) {
+    const next = this._transition.then(fn, fn);
+    this._transition = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
   }
 
   get status() {
@@ -225,12 +265,23 @@ class TunService {
   }
 
   async start() {
+    return this._run(() => this._start());
+  }
+
+  async stop() {
+    return this._run(() => this._stop());
+  }
+
+  async _start() {
     if (this._child) return this.status;
     if (process.platform !== 'win32') {
       throw new Error('TUN is only supported on Windows');
     }
-    if (!fs.existsSync(HEV_EXE) || !fs.existsSync(WINTUN_DLL)) {
-      throw new Error(`missing hev-socks5-tunnel binaries in ${VENDOR_DIR}`);
+    for (const file of [HEV_EXE, WINTUN_DLL]) {
+      if (!fs.existsSync(file)) {
+        throw new Error(`missing ${path.basename(file)} in ${VENDOR_DIR}`);
+      }
+      verifyVendorBinary(file);
     }
     if (!(await this._isAdmin())) {
       throw new Error('TUN requires Administrator privileges');
@@ -253,7 +304,6 @@ class TunService {
     fs.writeFileSync(this._configPath, hevConfig, { mode: 0o600 });
 
     const child = this._spawn(HEV_EXE, [this._configPath], {
-      cwd: VENDOR_DIR,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -263,10 +313,13 @@ class TunService {
     child.stderr?.on('data', (d) => this.log?.warn('tun.stderr', { line: String(d).trim() }));
     child.once('exit', (code) => {
       this.log?.warn('tun.exit', { code });
+      if (this._child !== child) return; // stop() or a newer child owns cleanup
       this._child = null;
-      void this._removeRoutes();
+      const routes = this._addedRoutes.splice(0);
+      void this._run(() => this._deleteRoutes(routes));
     });
     child.once('error', (err) => {
+      if (this._child !== child) return;
       this._lastError = err.message;
       this.log?.warn('tun.spawn_error', { error: err.message });
     });
@@ -279,7 +332,7 @@ class TunService {
       }
     } catch (err) {
       this._lastError = err.message;
-      await this.stop();
+      await this._stop();
       throw err;
     }
     this.log?.info('tun.started', { name: this.config.name, routes: this._addedRoutes });
@@ -287,8 +340,12 @@ class TunService {
   }
 
   async _removeRoutes() {
+    await this._deleteRoutes(this._addedRoutes.splice(0));
+  }
+
+  async _deleteRoutes(routes) {
     const ifName = this.config.name;
-    for (const cidr of this._addedRoutes.splice(0).reverse()) {
+    for (const cidr of routes.reverse()) {
       try {
         await this._exec('netsh', routeArgs('delete', cidr, ifName));
       } catch (err) {
@@ -297,7 +354,7 @@ class TunService {
     }
   }
 
-  async stop() {
+  async _stop() {
     const child = this._child;
     this._child = null;
     if (child) {
@@ -325,4 +382,5 @@ module.exports = {
   parseCidr,
   routeArgs,
   TunService,
+  verifyVendorBinary,
 };
