@@ -77,8 +77,14 @@
 
   <div class="card">
     <div style="margin-bottom:8px;">登录授权</div>
-    <p class="hint">在内置/系统浏览器打开飞牛官方页面完成登录,再回到本页连接。设备令牌通过配置或环境变量 <code>FN_TUNNEL_TOKEN</code> 提供,不会显示在页面。</p>
+    <dl>
+      <dt>登录桥</dt><dd id="loginState">—</dd>
+      <dt>许可来源</dt><dd id="loginOrigin">—</dd>
+      <dt>设备令牌</dt><dd id="loginToken">—</dd>
+    </dl>
+    <p class="hint">在内置浏览器 (WebView2) 中打开飞牛官方页面完成登录,再在隧道页面授权本机。设备令牌用 Windows DPAPI 加密保存,不会显示在页面或日志中。</p>
     <button id="login">打开飞牛登录页</button>
+    <p class="hint" id="loginMsg"></p>
   </div>
 
   <script>
@@ -112,6 +118,14 @@
           : '未配置';
         $('tunName').textContent = t ? t.name : '—';
         $('tunRoutes').textContent = t && t.routes.length ? t.routes.join(', ') : '无';
+        const l = s.login;
+        if (l) {
+          $('loginState').textContent = !l.enabled ? '已禁用'
+            : !l.available ? '不可用:未找到 WebView2 helper'
+            : l.running ? '登录窗口已打开' : (l.lastError ? '失败: ' + l.lastError : (l.lastResult === 'token_delivered' ? '已获得令牌' : '就绪'));
+          $('loginOrigin').textContent = l.approvedOrigin || '未配置';
+          $('loginToken').textContent = l.hasToken ? (l.savedToken ? '已配置 (已加密保存)' : '已配置 (仅本次运行)') : '未配置';
+        }
       } catch (e) {}
     }
     const post = (p) => fetch(p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then(refresh);
@@ -119,7 +133,15 @@
     $('disconnect').onclick = () => post('/api/disconnect');
     $('tunStart').onclick = () => post('/api/tun/start');
     $('tunStop').onclick = () => post('/api/tun/stop');
-    $('login').onclick = () => window.open('https://5ddd.com/example-fn-id', '_blank');
+    $('login').onclick = async () => {
+      $('loginMsg').textContent = '';
+      const r = await fetch('/api/login/open', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      if (!r.ok) {
+        const b = await r.json().catch(() => ({}));
+        $('loginMsg').textContent = b.error || ('HTTP ' + r.status);
+      }
+      refresh();
+    };
     refresh();
     setInterval(refresh, 1500);
   </script>

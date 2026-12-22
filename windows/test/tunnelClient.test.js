@@ -92,6 +92,27 @@ test('a clock jump after sleep reconnects immediately', async () => {
   client.disconnect();
 });
 
+test('setToken reconnects an active connection and ignores an unchanged token', () => {
+  const { client, ws } = makeClient();
+  assert.equal(client.setToken('t'), false);
+  assert.equal(ws.terminated, false);
+  assert.equal(client.setToken('t2'), true);
+  assert.equal(client.token, 't2');
+  assert.equal(ws.terminated, true);
+  client.disconnect();
+});
+
+test('setToken retries immediately from AUTH_REQUIRED', () => {
+  const { client, ws } = makeClient();
+  ws.close(1008, Buffer.from('auth required'));
+  assert.equal(client.state, 'AUTH_REQUIRED');
+  FakeWebSocket.instances = [];
+  assert.equal(client.setToken('fresh'), true);
+  assert.equal(FakeWebSocket.instances.length, 1);
+  assert.equal(FakeWebSocket.instances[0].opts.headers.authorization, 'Bearer fresh');
+  client.disconnect();
+});
+
 test('inbound pause counter only pauses and resumes the WS once', () => {
   const { client, ws } = makeClient();
   client._pauseInbound();

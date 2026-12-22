@@ -254,6 +254,25 @@ class TunnelClient extends EventEmitter {
     });
   }
 
+  // Replace the device token. An active connection reconnects so the next
+  // handshake carries the new token; a waiting client retries immediately.
+  setToken(token) {
+    const next = String(token || '');
+    if (next === this.token) return false;
+    this.token = next;
+    const ws = this.ws;
+    const live = ws && (ws.readyState === 0 || ws.readyState === 1);
+    if (live) {
+      this._forceReconnect('token_updated', true);
+    } else if (this.state === 'BACKOFF' || this.state === 'AUTH_REQUIRED') {
+      this.closedByUser = false;
+      this.backoffIndex = 0;
+      this.ws = null;
+      this.connect();
+    }
+    return true;
+  }
+
   disconnect() {
     this.closedByUser = true;
     this._clearReconnect();

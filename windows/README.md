@@ -16,11 +16,15 @@ windows/
     portForward.js  回环端口映射(如 13389 -> 3389)
     streamBridge.js 本地 socket 与隧道流之间的半关闭桥接
     tun.js          TUN 虚拟网卡(hev-socks5-tunnel + Wintun,仅白名单网段)
+    loginBridge.js  WebView2 登录桥:启动原生助手、一次性 nonce、DPAPI 令牌
     protocol.js     消息编解码(与 Linux 端一致)
     config.js       配置加载
     logger.js       结构化 JSON 日志(令牌/设备号脱敏)
     ui/server.js    本地控制页 HTTP 服务
+  native/WebViewLogin/Program.cs  WebView2 登录窗口(内嵌浏览器 + 受限消息桥)
   public/index.html 控制页
+  scripts/          fetch-deps / build-native / build-installer
+  installer/        Inno Setup 脚本
   config.example.json
   test/             node:test 单测与端到端集成测试
 ```
@@ -56,7 +60,12 @@ node src/main.js --config config.json
 | `tun.mtu` / `tun.ipv4` / `tun.ipv6` | 虚拟网卡参数,默认 `1500` / `198.18.0.1` / `fc00::1` |
 | `tun.routes[]` | 路由进虚拟网卡的白名单网段(如 `192.168.1.0/24`),其余流量不受影响 |
 | `controlUi.listen` | 控制页监听,默认 `127.0.0.1:18090` |
-| `limits.*` | 连接超时、心跳间隔 |
+| `loginBridge.enabled` | 是否允许打开 WebView2 登录窗口,默认 `true` |
+| `loginBridge.url` | 登录窗口打开的飞牛入口,默认取 `entryUrl` 的 https 源 |
+| `loginBridge.approvedOrigin` | 唯一允许注入消息桥的 origin(精确匹配,不支持通配),默认同上 |
+| `loginBridge.helper` | 原生助手路径,默认 `bin/WebViewLogin.exe` |
+| `loginBridge.tokenFile` | DPAPI 加密令牌文件,默认 `%LOCALAPPDATA%\FNTunnel\device-token.bin` |
+| `limits.*` | 连接超时、心跳间隔、UDP 数据报上限与空闲超时 |
 | `logging.level` | `debug` `info` `warn` `error` |
 
 ## 虚拟网卡(TUN)
@@ -70,6 +79,33 @@ node src/main.js --config config.json
 校验这两个文件,不匹配则拒绝运行。该校验只能发现篡改:生产环境必须保证 `vendor/hev/`
 目录只对管理员可写,否则校验与启动之间仍存在竞态。
 
+## 登录桥(WebView2)
+
+控制页的「打开飞牛登录页」会通过原生助手 `bin/WebViewLogin.exe` 打开内嵌 WebView2 窗口:
+
+1. 窗口加载 `loginBridge.url`(飞牛官方页面),用户在那里正常登录;飞牛页面**不会**被注入任何桥。
+2. 导航到 `loginBridge.approvedOrigin`(精确匹配 scheme/host/port)且是顶层文档后,助手才注入一个只含
+   `postToken()` / `ready()` 的桥对象。子 frame、其他 origin 的消息一律丢弃。
+3. 用户在隧道页面提交设备令牌后,助手用 Windows DPAPI(当前用户)加密保存,并带一次性 nonce
+   POST 到 `127.0.0.1` 控制服务;Node 端校验 nonce 与格式后更新客户端令牌并重连。
+4. 助手不读取、不导出 Cookie,不暴露文件/Shell/进程等任何其他能力;令牌不写日志、不回显页面。
+
+没有 WebView2 Runtime 时只有登录桥不可用,其余功能照常。
+
+## 安装包
+
+安装包用 Inno Setup 生成(按用户安装到 `%LOCALAPPDATA%\FNTunnel`,无需管理员;需要 TUN 时再以管理员启动):
+
+```powershell
+cd windows
+powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+# 产物:dist\FNConnectTunnel-Setup-<version>.exe
+```
+
+`fetch-deps.ps1` 从 NuGet 拉取固定版本的 WebView2 SDK 与 Inno Setup 编译器(写入 `vendor/`,已被 gitignore)。
+安装包自带 `node.exe`、`ws`、`hev-socks5-tunnel`、`wintun.dll` 与登录助手,目标机不需要另装 Node.js。
+静默安装可用于回归:`FNConnectTunnel-Setup-<version>.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS /DIR=<临时目录>`。
+
 ## 测试
 
 ```powershell
@@ -80,7 +116,8 @@ npm test
 
 `test/integration.test.js` 会在进程内启动真实的 `../linux` 网关与一个回显 TCP 服务,
 验证 `SOCKS5 -> Windows 客户端 -> WS -> Linux 网关 -> TCP 回显` 整条链路,
-并验证 ACL 之外的目标被拒绝。
+并验证 ACL 之外的目标被拒绝;UDP 用例验证 UDP ASSOCIATE 的地址头与数据报边界。
+`test/loginBridge.test.js` 覆盖 nonce 一次性校验、令牌格式、DPAPI 读取与助手生命周期。
 
 ## 已实现 / 未实现
 

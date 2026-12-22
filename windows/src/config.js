@@ -19,6 +19,13 @@ const DEFAULTS = Object.freeze({
     logLevel: 'warn',
   },
   controlUi: { listen: '127.0.0.1:18090' },
+  loginBridge: {
+    enabled: true,
+    url: '',
+    approvedOrigin: '',
+    helper: '',
+    tokenFile: '',
+  },
   limits: {
     streamQueueBytes: 262144,
     connectTimeoutMs: 10000,
@@ -93,6 +100,13 @@ function loadConfig(file) {
       logLevel: String(merged.tun.logLevel ?? 'warn'),
     },
     controlUi: parseHostPort(merged.controlUi.listen, 'controlUi.listen'),
+    loginBridge: {
+      enabled: merged.loginBridge.enabled !== false,
+      url: String(merged.loginBridge.url || ''),
+      approvedOrigin: String(merged.loginBridge.approvedOrigin || ''),
+      helper: String(merged.loginBridge.helper || ''),
+      tokenFile: String(merged.loginBridge.tokenFile || ''),
+    },
     limits: merged.limits,
     logging: merged.logging,
   };

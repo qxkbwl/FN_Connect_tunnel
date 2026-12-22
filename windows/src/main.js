@@ -8,6 +8,24 @@ const { createSocks5Server } = require('./socks5');
 const { createPortForward } = require('./portForward');
 const { TunService } = require('./tun');
 const { createControlServer } = require('./ui/server');
+const { LoginBridge } = require('./loginBridge');
+const path = require('node:path');
+const os = require('node:os');
+
+function loginDefaults(config) {
+  let origin = '';
+  try {
+    const u = new URL(config.entryUrl);
+    origin = `${u.protocol === 'wss:' ? 'https:' : 'http:'}//${u.host}`;
+  } catch {}
+  const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  return {
+    url: config.loginBridge.url || (origin ? origin + '/' : ''),
+    approvedOrigin: config.loginBridge.approvedOrigin || origin,
+    helper: config.loginBridge.helper || path.join(__dirname, '..', 'bin', 'WebViewLogin.exe'),
+    tokenFile: config.loginBridge.tokenFile || path.join(localAppData, 'FNTunnel', 'device-token.bin'),
+  };
+}
 
 async function main() {
   const configPath = configPathFromArgs(process.argv);
@@ -31,6 +49,21 @@ async function main() {
 
   client.on('state', ({ state, err }) => log.info('client.state', { state, err }));
   client.on('error', (err) => log.warn('client.error', { error: err.message }));
+
+  const loginOpts = loginDefaults(config);
+  const login = new LoginBridge({
+    helperPath: loginOpts.helper,
+    tokenFile: loginOpts.tokenFile,
+    url: loginOpts.url,
+    approvedOrigin: loginOpts.approvedOrigin,
+    enabled: config.loginBridge.enabled,
+    client,
+    log,
+  });
+  if (!client.token) {
+    const saved = login.loadSavedToken();
+    if (saved) client.setToken(saved);
+  }
 
   const cleanup = [];
   const failures = [];
@@ -87,7 +120,7 @@ async function main() {
 
   let control = null;
   try {
-    control = createControlServer({ listen: config.controlUi, config, client, log, tun, failures });
+    control = createControlServer({ listen: config.controlUi, config, client, log, tun, failures, login });
     await control.listen();
     cleanup.push(() => control.close());
   } catch (err) {
@@ -101,6 +134,7 @@ async function main() {
   }
 
   client.connect();
+  cleanup.push(() => login.close());
 
   const shutdown = async (signal) => {
     log.info('app.shutdown', { signal });

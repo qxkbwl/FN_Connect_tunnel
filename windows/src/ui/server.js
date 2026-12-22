@@ -24,7 +24,7 @@ function readBody(req) {
   });
 }
 
-function createControlServer({ listen, config, client, log, tun = null, failures = [] }) {
+function createControlServer({ listen, config, client, log, tun = null, failures = [], login = null }) {
   const pagePath = path.join(__dirname, '..', '..', 'public', 'index.html');
 
   // The control plane only ever answers requests addressed to loopback. Comparing
@@ -72,14 +72,52 @@ function createControlServer({ listen, config, client, log, tun = null, failures
           target: `${f.target.host}:${f.target.port}`,
         })),
         tun: tun ? tun.status : null,
+        login: login ? login.status() : null,
         failures,
       }));
+      return;
+    }
+
+    // The native login helper posts here with a one-time nonce; it has no
+    // Origin header, so loopback + nonce replace the origin check.
+    if (req.method === 'POST' && url.pathname === '/api/login/token') {
+      const remote = req.socket.remoteAddress || '';
+      const loopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+      if (!login || !loopback) {
+        res.writeHead(403, { 'content-type': 'text/plain' });
+        res.end('forbidden');
+        return;
+      }
+      const ctype = String(req.headers['content-type'] || '').toLowerCase();
+      if (!ctype.includes('application/json')) {
+        res.writeHead(415, { 'content-type': 'text/plain' });
+        res.end('application/json required');
+        return;
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(await readBody(req));
+      } catch {
+        res.writeHead(400, { 'content-type': 'text/plain' });
+        res.end('invalid body');
+        return;
+      }
+      try {
+        login.acceptToken({ token: parsed && parsed.token, nonce: req.headers['x-fn-tunnel-nonce'] });
+      } catch (err) {
+        res.writeHead(400, { 'content-type': 'application/json', 'x-content-type-options': 'nosniff' });
+        res.end(JSON.stringify({ error: err.message }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json', 'x-content-type-options': 'nosniff' });
+      res.end(JSON.stringify({ ok: true }));
       return;
     }
 
     const isPost = req.method === 'POST' && [
       '/api/connect',
       '/api/disconnect',
+      '/api/login/open',
       '/api/tun/start',
       '/api/tun/stop',
     ].includes(url.pathname);
@@ -109,6 +147,19 @@ function createControlServer({ listen, config, client, log, tun = null, failures
         }
       } else if (url.pathname === '/api/disconnect') {
         client.disconnect();
+      } else if (url.pathname === '/api/login/open') {
+        if (!login) {
+          res.writeHead(404, { 'content-type': 'text/plain' });
+          res.end('login bridge not configured');
+          return;
+        }
+        try {
+          login.open({ callbackUrl: `http://127.0.0.1:${port}/api/login/token` });
+        } catch (err) {
+          res.writeHead(500, { 'content-type': 'application/json', 'x-content-type-options': 'nosniff' });
+          res.end(JSON.stringify({ error: err.message }));
+          return;
+        }
       } else {
         if (!tun) {
           res.writeHead(404, { 'content-type': 'text/plain' });

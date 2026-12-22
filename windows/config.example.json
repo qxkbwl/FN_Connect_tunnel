@@ -15,6 +15,11 @@
     "routes": ["192.168.1.0/24"]
   },
   "controlUi": { "listen": "127.0.0.1:18090" },
+  "loginBridge": {
+    "enabled": true,
+    "url": "https://your-fnconnect-app.example.com/",
+    "approvedOrigin": "https://your-fnconnect-app.example.com"
+  },
   "limits": {
     "connectTimeoutMs": 10000,
     "heartbeatMs": 30000
