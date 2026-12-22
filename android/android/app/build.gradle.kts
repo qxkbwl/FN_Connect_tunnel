@@ -27,7 +27,7 @@ android {
         applicationId = "com.fnconnect.fn_tunnel"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        minSdk = maxOf(flutter.minSdkVersion, 29) // hev-socks5-tunnel AAR requires API 29.
         targetSdk = flutter.targetSdkVersion
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
@@ -64,6 +64,11 @@ android {
             }
         }
     }
+}
+
+dependencies {
+    // hev-socks5-tunnel (MIT): tun2socks used by TunnelVpnService.
+    implementation(files("libs/hev-socks5-tunnel.aar"))
 }
 
 kotlin {

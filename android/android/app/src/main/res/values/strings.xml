@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">FN Tunnel</string>
+    <string name="vpn_session">FN Tunnel</string>
+    <string name="vpn_notification_channel">虚拟网卡</string>
+    <string name="vpn_notification_title">FN Tunnel 虚拟网卡运行中</string>
+    <string name="vpn_notification_text">流量正通过隧道转发，点按返回应用。</string>
+</resources>

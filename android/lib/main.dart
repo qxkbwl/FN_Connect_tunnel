@@ -4,12 +4,14 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'config.dart';
 import 'port_forward.dart';
 import 'socks5.dart';
 import 'tunnel_client.dart';
+import 'vpn.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -44,16 +46,19 @@ class _HomePageState extends State<HomePage> {
   final _token = TextEditingController();
   final _socks5Host = TextEditingController(text: '127.0.0.1');
   final _socks5Port = TextEditingController(text: '1080');
+  final _vpnRoutes = TextEditingController(text: '192.168.1.0/24');
   final _heartbeat = TextEditingController(text: '30');
 
   bool _socks5Enabled = true;
   bool _socks5AllowLan = false;
+  bool _vpnRunning = false;
   bool _insecure = false;
   bool _showToken = false;
   List<PortForwardConfig> _forwards = const [];
 
   TunnelClient? _client;
   Socks5Server? _socks5;
+  final VpnController _vpn = VpnController();
   final List<PortForwardServer> _forwardServers = [];
   Timer? _statsTimer;
 
@@ -92,6 +97,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _statsTimer?.cancel();
+    unawaited(_stopVpn(notify: false));
     unawaited(_stopServers());
     _client?.disconnect();
     _entryUrl.dispose();
@@ -99,6 +105,7 @@ class _HomePageState extends State<HomePage> {
     _token.dispose();
     _socks5Host.dispose();
     _socks5Port.dispose();
+    _vpnRoutes.dispose();
     _heartbeat.dispose();
     super.dispose();
   }
@@ -158,6 +165,7 @@ class _HomePageState extends State<HomePage> {
       return;
     }
     await config.save();
+    await _stopVpn();
     await _stopServers();
 
     final client = TunnelClient(
@@ -243,6 +251,7 @@ class _HomePageState extends State<HomePage> {
     _statsTimer = null;
     _client?.disconnect();
     _client = null;
+    await _stopVpn();
     await _stopServers();
     if (!mounted) return;
     setState(() {
@@ -260,6 +269,74 @@ class _HomePageState extends State<HomePage> {
     _forwardServers.clear();
     for (final forward in forwards) {
       await forward.close();
+    }
+  }
+
+  Future<void> _stopVpn({bool notify = true}) async {
+    if (!_vpnRunning) return;
+    _vpnRunning = false;
+    try {
+      await _vpn.stop();
+    } catch (err) {
+      debugPrint('[vpn] stop failed: $err');
+    }
+    if (notify && mounted) setState(() {});
+  }
+
+  Future<void> _toggleVpn() async {
+    if (_vpnRunning) {
+      await _stopVpn();
+      return;
+    }
+    if (!vpnSupported) {
+      _snack('虚拟网卡仅 Android 支持');
+      return;
+    }
+    if (_state != TunnelConnectionState.ready) {
+      _snack('请先连接网关');
+      return;
+    }
+    if (_socks5 == null) {
+      _snack('请先启用 SOCKS5 监听');
+      return;
+    }
+    final config = _readForm();
+    List<CidrRoute> routes;
+    try {
+      routes = parseRouteList(_vpnRoutes.text);
+    } on FormatException catch (err) {
+      _snack(err.message);
+      return;
+    }
+    if (routes.isEmpty) {
+      _snack('至少填写一条分流路由');
+      return;
+    }
+    if (!await _vpn.prepare()) {
+      _snack('未授予 VPN 权限');
+      return;
+    }
+    try {
+      await _vpn.start(
+        socksHost: config.socks5Host,
+        socksPort: config.socks5Port,
+        routes: routes,
+      );
+    } on PlatformException catch (err) {
+      _snack('虚拟网卡启动失败: ${err.message ?? err.code}');
+      return;
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    VpnStatus status;
+    try {
+      status = await _vpn.status();
+    } catch (_) {
+      status = const VpnStatus(running: false);
+    }
+    if (!mounted) return;
+    setState(() => _vpnRunning = status.running);
+    if (!status.running) {
+      _snack('虚拟网卡启动失败（检查系统授权与 SOCKS5 端口）');
     }
   }
 
@@ -339,6 +416,8 @@ class _HomePageState extends State<HomePage> {
           _gatewayCard(),
           const SizedBox(height: 12),
           _socks5Card(),
+          const SizedBox(height: 12),
+          _vpnCard(theme),
           const SizedBox(height: 12),
           _forwardsCard(),
           const SizedBox(height: 12),
@@ -528,6 +607,34 @@ class _HomePageState extends State<HomePage> {
           subtitle: const Text('无认证代理，默认只监听回环地址'),
           value: _socks5AllowLan,
           onChanged: (value) => setState(() => _socks5AllowLan = value),
+        ),
+      ],
+    );
+  }
+
+  Widget _vpnCard(ThemeData theme) {
+    return _sectionCard(
+      title: '虚拟网卡（TUN）',
+      trailing: Switch(
+        value: _vpnRunning,
+        onChanged: vpnSupported ? (_) => unawaited(_toggleVpn()) : null,
+      ),
+      children: [
+        TextField(
+          controller: _vpnRoutes,
+          decoration: const InputDecoration(
+            labelText: '分流路由（CIDR，逗号分隔）',
+            hintText: '192.168.1.0/24, fd00::/8',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          vpnSupported
+              ? '仅白名单网段进入虚拟网卡；需先连接网关并启用 SOCKS5。'
+                  '首次启动会弹出系统 VPN 授权。当前仅转发 TCP，UDP（含 DNS）不生效。'
+              : '虚拟网卡仅在 Android 上可用。',
+          style: theme.textTheme.bodySmall,
         ),
       ],
     );

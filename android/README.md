@@ -13,6 +13,9 @@ the phone.
 - Applies credit-based flow control and per-stream sequence validation.
 - Reconnects with exponential backoff and sends WebSocket heartbeats.
 - Runs a local SOCKS5 proxy (no auth, `CONNECT` only) and TCP port forwards.
+- Optional virtual interface (Android `VpnService` + hev-socks5-tunnel):
+  only whitelisted CIDRs are routed into the tunnel, the app's own traffic
+  is excluded, and TCP connections are forwarded through the local SOCKS5.
 
 ## Project layout
 
@@ -22,11 +25,17 @@ lib/
   tunnel_client.dart  WebSocket client, state machine, stream multiplexing
   socks5.dart         local SOCKS5 server
   port_forward.dart   local TCP listeners forwarded through the tunnel
+  vpn.dart            VpnService bridge + CIDR route parsing
   config.dart         configuration model + shared_preferences persistence
   main.dart           single-page UI (login placeholder, config, status, forwards)
+android/app/src/main/kotlin/.../
+  MainActivity.kt     Flutter host + VPN MethodChannel
+  TunnelVpnService.kt VpnService that runs hev over the tun fd
+android/app/libs/hev-socks5-tunnel.aar  prebuilt hev (MIT), all four ABIs
 test/
   protocol_test.dart  codec roundtrips and malformed frames
   socks5_test.dart    SOCKS5 greeting/request parsing
+  vpn_test.dart       CIDR route parsing for the virtual interface
   config_test.dart    config parsing and normalization
   widget_test.dart    home page smoke test
   tunnel_e2e_test.dart  optional end-to-end test (needs node + gateway deps)
@@ -45,6 +54,9 @@ The form on the home page stores its values on the device with
 - Heartbeat interval in seconds (default 30).
 - Optional TCP port forwards (listen address -> target address).
 - "Allow insecure TLS" for self-signed gateways.
+- Virtual interface route whitelist (CIDR list, default `192.168.1.0/24`).
+  Starting it requires a connected gateway and the SOCKS5 listener, and the
+  first start shows Android's VPN consent dialog.
 
 The login card opens `https://fnnas.com` in a WebView. The device token is
 still entered manually: the FN Connect login flow is not wired up yet, because
@@ -96,6 +108,11 @@ flutter test test/tunnel_e2e_test.dart
 ## Limitations
 
 - SOCKS5 supports `CONNECT` only; `UDP ASSOCIATE` and `BIND` are rejected.
+- The virtual interface therefore forwards TCP only; UDP (including DNS
+  over UDP) does not work through it.
 - The WebView login is a placeholder; the token is entered by hand.
-- Android backgrounding is not handled with a foreground service, so the
-  tunnel runs while the app is in the foreground.
+- The tunnel runs while the app is in the foreground; the virtual interface
+  uses a foreground `VpnService` notification while it is active.
+- `minSdk` is 29 because the bundled hev AAR is built for Android 10+.
+- The virtual interface is compiled and unit-tested here, but end-to-end
+  verification needs a real Android device and a reachable gateway.
