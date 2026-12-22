@@ -15,6 +15,7 @@ windows/
     socks5.js       本地 SOCKS5 服务(CONNECT)
     portForward.js  回环端口映射(如 13389 -> 3389)
     streamBridge.js 本地 socket 与隧道流之间的半关闭桥接
+    tun.js          TUN 虚拟网卡(hev-socks5-tunnel + Wintun,仅白名单网段)
     protocol.js     消息编解码(与 Linux 端一致)
     config.js       配置加载
     logger.js       结构化 JSON 日志(令牌/设备号脱敏)
@@ -50,9 +51,22 @@ node src/main.js --config config.json
 | `deviceToken` | 设备令牌;也可用环境变量 `FN_TUNNEL_TOKEN`(推荐) |
 | `socks5.listen` | 本地 SOCKS5 监听,默认 `127.0.0.1:1080` |
 | `portForwards[]` | `{ listen, target }`,仅监听回环 |
+| `tun.enabled` | 启用虚拟网卡(需要管理员权限,且 `socks5` 必须启用) |
+| `tun.name` | Wintun 网卡名,默认 `FNTunnel` |
+| `tun.mtu` / `tun.ipv4` / `tun.ipv6` | 虚拟网卡参数,默认 `1500` / `198.18.0.1` / `fc00::1` |
+| `tun.routes[]` | 路由进虚拟网卡的白名单网段(如 `192.168.1.0/24`),其余流量不受影响 |
 | `controlUi.listen` | 控制页监听,默认 `127.0.0.1:18090` |
 | `limits.*` | 连接超时、心跳间隔 |
 | `logging.level` | `debug` `info` `warn` `error` |
+
+## 虚拟网卡(TUN)
+
+`tun.enabled = true` 时,客户端用 [hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel)(MIT)
+创建 Wintun 虚拟网卡,并把 `tun.routes` 里的网段路由进去;网卡内的连接会被送进本地 SOCKS5,
+因此网关的 ACL 依然逐连接生效。**必须以管理员身份运行**,且只应把需要走隧道的内网网段写进 `routes`,
+避免把客户端自身的 WSS 连接也卷进隧道。
+
+预编译二进制位于 `vendor/hev/`(来源与校验值见该目录的 `README.md`)。
 
 ## 测试
 
@@ -68,8 +82,8 @@ npm test
 
 ## 已实现 / 未实现
 
-- 已实现:SOCKS5 CONNECT、回环端口映射、多流、自动重连(指数退避)、状态机、结构化日志、本地控制页。
-- 未实现(后续阶段):虚拟网卡 TUN(Wintun/tun2socks)、真实 WebView 登录桥、UDP、安装包。
+- 已实现:SOCKS5 CONNECT、回环端口映射、多流、自动重连(指数退避)、状态机、结构化日志、本地控制页、TUN 虚拟网卡。
+- 未实现(后续阶段):真实 WebView 登录桥、UDP 转发、安装包。
 
 > 登录授权:当前控制页的「打开飞牛登录页」只是占位,真实的内置 WebView 登录桥属后续阶段。
 > 设备令牌由管理员在网关上配置后、通过配置或环境变量提供给客户端。

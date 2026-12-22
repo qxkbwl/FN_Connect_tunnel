@@ -24,7 +24,7 @@ function readBody(req) {
   });
 }
 
-function createControlServer({ listen, config, client, log }) {
+function createControlServer({ listen, config, client, log, tun = null }) {
   const pagePath = path.join(__dirname, '..', '..', 'public', 'index.html');
 
   // The control plane only ever answers requests addressed to loopback. Comparing
@@ -71,11 +71,18 @@ function createControlServer({ listen, config, client, log }) {
           listen: `${f.listen.host}:${f.listen.port}`,
           target: `${f.target.host}:${f.target.port}`,
         })),
+        tun: tun ? tun.status : null,
       }));
       return;
     }
 
-    if (req.method === 'POST' && (url.pathname === '/api/connect' || url.pathname === '/api/disconnect')) {
+    const isPost = req.method === 'POST' && [
+      '/api/connect',
+      '/api/disconnect',
+      '/api/tun/start',
+      '/api/tun/stop',
+    ].includes(url.pathname);
+    if (isPost) {
       const origin = req.headers.origin;
       if (origin && !origins.has(origin)) {
         res.writeHead(403, { 'content-type': 'text/plain' });
@@ -99,14 +106,28 @@ function createControlServer({ listen, config, client, log }) {
         if (client.state === 'DISCONNECTED' || client.state === 'AUTH_REQUIRED' || client.state === 'BACKOFF') {
           client.connect();
         }
-      } else {
+      } else if (url.pathname === '/api/disconnect') {
         client.disconnect();
+      } else {
+        if (!tun) {
+          res.writeHead(404, { 'content-type': 'text/plain' });
+          res.end('tun not configured');
+          return;
+        }
+        try {
+          if (url.pathname === '/api/tun/start') await tun.start();
+          else await tun.stop();
+        } catch (err) {
+          res.writeHead(500, { 'content-type': 'application/json', 'x-content-type-options': 'nosniff' });
+          res.end(JSON.stringify({ error: err.message }));
+          return;
+        }
       }
       res.writeHead(200, {
         'content-type': 'application/json',
         'x-content-type-options': 'nosniff',
       });
-      res.end(JSON.stringify({ state: client.state }));
+      res.end(JSON.stringify({ state: client.state, tun: tun ? tun.status : null }));
       return;
     }
 

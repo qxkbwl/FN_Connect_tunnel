@@ -54,6 +54,22 @@
   </div>
 
   <div class="card">
+    <div class="row" style="justify-content: space-between; margin-bottom:8px;">
+      <div>虚拟网卡 (TUN)</div>
+      <div class="row">
+        <button id="tunStart" class="primary">启动</button>
+        <button id="tunStop">停止</button>
+      </div>
+    </div>
+    <dl>
+      <dt>状态</dt><dd id="tunState">未配置</dd>
+      <dt>网卡</dt><dd id="tunName">—</dd>
+      <dt>路由</dt><dd id="tunRoutes">—</dd>
+    </dl>
+    <p class="hint">需要管理员权限。只有白名单网段会被路由进虚拟网卡，其余流量仍走物理网卡。</p>
+  </div>
+
+  <div class="card">
     <div style="margin-bottom:8px;">登录授权</div>
     <p class="hint">在内置/系统浏览器打开飞牛官方页面完成登录,再回到本页连接。设备令牌通过配置或环境变量 <code>FN_TUNNEL_TOKEN</code> 提供,不会显示在页面。</p>
     <button id="login">打开飞牛登录页</button>
@@ -81,10 +97,19 @@
         } else {
           f.innerHTML = '<dt>—</dt><dd>无</dd>';
         }
+        const t = s.tun;
+        $('tunState').textContent = t
+          ? (t.running ? `运行中 (pid ${t.pid})` : (t.lastError ? `未运行: ${t.lastError}` : '未运行'))
+          : '未配置';
+        $('tunName').textContent = t ? t.name : '—';
+        $('tunRoutes').textContent = t && t.routes.length ? t.routes.join(', ') : '无';
       } catch (e) {}
     }
-    $('connect').onclick = () => fetch('/api/connect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then(refresh);
-    $('disconnect').onclick = () => fetch('/api/disconnect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then(refresh);
+    const post = (p) => fetch(p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then(refresh);
+    $('connect').onclick = () => post('/api/connect');
+    $('disconnect').onclick = () => post('/api/disconnect');
+    $('tunStart').onclick = () => post('/api/tun/start');
+    $('tunStop').onclick = () => post('/api/tun/stop');
     $('login').onclick = () => window.open('https://www.fnnas.com/', '_blank');
     refresh();
     setInterval(refresh, 1500);

@@ -6,6 +6,7 @@ const { Logger } = require('./logger');
 const { TunnelClient } = require('./tunnelClient');
 const { createSocks5Server } = require('./socks5');
 const { createPortForward } = require('./portForward');
+const { TunService } = require('./tun');
 const { createControlServer } = require('./ui/server');
 
 async function main() {
@@ -42,7 +43,30 @@ async function main() {
     cleanup.push(() => pf.close());
   }
 
-  const control = createControlServer({ listen: config.controlUi, config, client, log });
+  let tun = null;
+  if (config.tun.enabled) {
+    if (!config.socks5.enabled) {
+      log.warn('tun.disabled', { reason: 'socks5 must be enabled for TUN' });
+    } else {
+      let entryHost = '';
+      try { entryHost = new URL(config.entryUrl).hostname; } catch {}
+      tun = new TunService({
+        config: config.tun,
+        socks: config.socks5,
+        log,
+        entryHost,
+      });
+      cleanup.push(() => tun.stop());
+      try {
+        await tun.start();
+      } catch (err) {
+        // TUN is optional: SOCKS5 and port forwards keep working without it.
+        log.warn('tun.start_failed', { error: err.message });
+      }
+    }
+  }
+
+  const control = createControlServer({ listen: config.controlUi, config, client, log, tun });
   await control.listen();
   cleanup.push(() => control.close());
 

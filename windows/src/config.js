@@ -9,6 +9,15 @@ const DEFAULTS = Object.freeze({
   insecure: false,
   socks5: { listen: '127.0.0.1:1080', enabled: true },
   portForwards: [],
+  tun: {
+    enabled: false,
+    name: 'FNTunnel',
+    mtu: 1500,
+    ipv4: '198.18.0.1',
+    ipv6: 'fc00::1',
+    routes: [],
+    logLevel: 'warn',
+  },
   controlUi: { listen: '127.0.0.1:18090' },
   limits: {
     streamQueueBytes: 262144,
@@ -72,6 +81,15 @@ function loadConfig(file) {
       const target = parseHostPort(f.target, `portForwards[${i}].target`);
       return { listen, target };
     }),
+    tun: {
+      enabled: merged.tun.enabled === true,
+      name: String(merged.tun.name ?? 'FNTunnel'),
+      mtu: Number(merged.tun.mtu ?? 1500),
+      ipv4: String(merged.tun.ipv4 ?? '198.18.0.1'),
+      ipv6: merged.tun.ipv6 === null ? '' : String(merged.tun.ipv6 ?? 'fc00::1'),
+      routes: (merged.tun.routes || []).map(String),
+      logLevel: String(merged.tun.logLevel ?? 'warn'),
+    },
     controlUi: parseHostPort(merged.controlUi.listen, 'controlUi.listen'),
     limits: merged.limits,
     logging: merged.logging,
