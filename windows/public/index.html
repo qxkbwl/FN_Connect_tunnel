@@ -83,8 +83,8 @@
         }
       } catch (e) {}
     }
-    $('connect').onclick = () => fetch('/api/connect', { method: 'POST' }).then(refresh);
-    $('disconnect').onclick = () => fetch('/api/disconnect', { method: 'POST' }).then(refresh);
+    $('connect').onclick = () => fetch('/api/connect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then(refresh);
+    $('disconnect').onclick = () => fetch('/api/disconnect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then(refresh);
     $('login').onclick = () => window.open('https://www.fnnas.com/', '_blank');
     refresh();
     setInterval(refresh, 1500);

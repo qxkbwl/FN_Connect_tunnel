@@ -21,13 +21,14 @@ function parseRequestUrl(req) {
 }
 
 function extractToken(req, url) {
-  const fromQuery = url.searchParams.get('token');
-  if (fromQuery) return fromQuery;
   const header = req.headers.authorization;
-  if (!header) return null;
-  const trimmed = header.trim();
-  const bearer = /^Bearer\s+(.+)$/i.exec(trimmed);
-  return bearer ? bearer[1].trim() : trimmed;
+  if (header) {
+    const trimmed = header.trim();
+    const bearer = /^Bearer\s+(.+)$/i.exec(trimmed);
+    return (bearer ? bearer[1] : trimmed).trim();
+  }
+  // Query tokens are kept for compatibility; prefer the Authorization header.
+  return url.searchParams.get('token');
 }
 
 // Constant-time token check across all configured devices.
@@ -254,6 +255,15 @@ class Stream {
 
   // ---- lifecycle --------------------------------------------------------
 
+  _releaseDeviceSlot() {
+    const gateway = this.session.gateway;
+    const deviceId = this.session.device.deviceId;
+    const active = gateway.streamsByDevice.get(deviceId) || 0;
+    if (active <= 1) gateway.streamsByDevice.delete(deviceId);
+    else gateway.streamsByDevice.set(deviceId, active - 1);
+    gateway.activeStreams -= 1;
+  }
+
   sendFinOnce() {
     if (this.sentFin) return;
     this.sentFin = true;
@@ -274,7 +284,7 @@ class Stream {
     clearTimeout(this.halfCloseTimer);
     this.halfCloseTimer = null;
     this.session.streams.delete(this.streamId);
-    this.session.gateway.activeStreams -= 1;
+    this._releaseDeviceSlot();
     this.socket.destroy();
     this.resumeWs();
     this.log.info('stream.close', {
@@ -298,7 +308,7 @@ class Stream {
       clearTimeout(this.halfCloseTimer);
       this.halfCloseTimer = null;
       this.session.streams.delete(this.streamId);
-      this.session.gateway.activeStreams -= 1;
+      this._releaseDeviceSlot();
       this.socket.destroy();
       this.log.info('stream.close', {
         reason,
@@ -321,6 +331,7 @@ class Session {
     this.gateway = gateway;
     this.limits = config.policy.limits;
     this.streams = new Map();
+    this.pendingOpens = new Map(); // requestId -> release() for in-flight dials
     this.queuedTotal = 0;
     this.txBytes = 0;
     this.rxBytes = 0;
@@ -419,23 +430,43 @@ class Session {
       this.send(protocol.encodeOpenResult({ requestId, ok: 0, reason: 'UDP_UNSUPPORTED' }));
       return;
     }
-    if (this.streams.has(requestId)) {
+    if (this.streams.has(requestId) || this.pendingOpens.has(requestId)) {
       this.send(protocol.encodeOpenResult({ requestId, ok: 0, reason: 'STREAM_EXISTS' }));
       return;
     }
-    if (this.streams.size >= this.limits.max_streams_per_device) {
+
+    // Caps are per device (shared across its sessions), not per connection.
+    const deviceId = this.device.deviceId;
+    const gateway = this.gateway;
+    const deviceStreams = gateway.streamsByDevice.get(deviceId) || 0;
+    const devicePending = gateway.pendingByDevice.get(deviceId) || 0;
+    if (deviceStreams + devicePending >= this.limits.max_streams_per_device) {
       this.send(protocol.encodeOpenResult({ requestId, ok: 0, reason: 'STREAM_LIMIT' }));
       return;
     }
-    if (this.gateway.activeStreams >= this.limits.max_streams_total) {
+    if (gateway.activeStreams + gateway.pendingTotal >= this.limits.max_streams_total) {
       this.send(protocol.encodeOpenResult({ requestId, ok: 0, reason: 'STREAM_LIMIT' }));
       return;
     }
+
+    // Reserve the slot synchronously before the first await so a burst of OPEN
+    // frames cannot overshoot the limits.
+    gateway.pendingTotal += 1;
+    gateway.pendingByDevice.set(deviceId, devicePending + 1);
+    const releasePending = () => {
+      if (!this.pendingOpens.delete(requestId)) return;
+      gateway.pendingTotal -= 1;
+      const left = (gateway.pendingByDevice.get(deviceId) || 1) - 1;
+      if (left > 0) gateway.pendingByDevice.set(deviceId, left);
+      else gateway.pendingByDevice.delete(deviceId);
+    };
+    this.pendingOpens.set(requestId, releasePending);
 
     let ip;
     try {
       ip = await this.resolveTarget(msg.host, msg.port);
     } catch (err) {
+      releasePending();
       if (err.code === 'TARGET_DENIED') {
         this.log.warn('acl.deny', {
           target: String(msg.host),
@@ -448,7 +479,10 @@ class Session {
       }
       return;
     }
-    if (this.closed) return;
+    if (this.closed) {
+      releasePending();
+      return;
+    }
 
     const started = Date.now();
     const socket = net.connect({ host: ip, port: msg.port, allowHalfOpen: true });
@@ -459,6 +493,7 @@ class Session {
       if (settled) return;
       settled = true;
       socket.destroy();
+      releasePending();
       this.log.warn('dial.timeout', { target: ip, port: msg.port, durationMs: Date.now() - started });
       this.send(protocol.encodeOpenResult({ requestId, ok: 0, reason: 'DIAL_TIMEOUT' }));
     }, this.limits.dial_timeout_ms);
@@ -469,6 +504,7 @@ class Session {
       settled = true;
       clearTimeout(timer);
       socket.destroy();
+      releasePending();
       this.log.warn('dial.failed', {
         target: ip,
         port: msg.port,
@@ -478,6 +514,12 @@ class Session {
       this.send(protocol.encodeOpenResult({ requestId, ok: 0, reason: 'TARGET_REFUSED' }));
     };
     socket.once('error', onDialError);
+    socket.once('close', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      releasePending();
+    });
 
     socket.once('connect', () => {
       if (settled) {
@@ -487,6 +529,7 @@ class Session {
       settled = true;
       clearTimeout(timer);
       socket.removeListener('error', onDialError);
+      releasePending();
       if (this.closed) {
         socket.destroy();
         return;
@@ -498,7 +541,8 @@ class Session {
         log: this.log.child({ streamId: requestId }),
       });
       this.streams.set(requestId, stream);
-      this.gateway.activeStreams += 1;
+      gateway.activeStreams += 1;
+      gateway.streamsByDevice.set(deviceId, (gateway.streamsByDevice.get(deviceId) || 0) + 1);
       this.log.info('dial.ok', {
         target: ip,
         port: msg.port,
@@ -569,6 +613,7 @@ class Session {
     this.closed = true;
     clearInterval(this.metricsTimer);
     this.metricsTimer = null;
+    for (const release of [...this.pendingOpens.values()]) release();
     for (const stream of [...this.streams.values()]) stream.abort('WS_CLOSED');
     this.streams.clear();
     this.log.info('session.close', {
@@ -588,7 +633,13 @@ function createWispHandler({ config, logger, acl }) {
     maxPayload: limits.max_frame_bytes,
     perMessageDeflate: false,
   });
-  const gateway = { activeStreams: 0, connections: 0 };
+  const gateway = {
+    activeStreams: 0,
+    connections: 0,
+    pendingTotal: 0,
+    pendingByDevice: new Map(),
+    streamsByDevice: new Map(),
+  };
 
   wss.on('error', (err) => logger.warn('ws.server_error', { errorCode: err.code || 'WS_ERROR' }));
 

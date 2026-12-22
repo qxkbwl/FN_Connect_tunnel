@@ -4,28 +4,62 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 
+const MAX_BODY = 8192;
+
 function readBody(req) {
-  return new Promise((resolve) => {
-    let data = '';
-    req.on('data', (c) => { data += c; });
-    req.on('end', () => resolve(data));
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > MAX_BODY) {
+        reject(new Error('body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
   });
 }
 
 function createControlServer({ listen, config, client, log }) {
   const pagePath = path.join(__dirname, '..', '..', 'public', 'index.html');
 
+  // The control plane only ever answers requests addressed to loopback. Comparing
+  // the Host header defeats DNS rebinding, and requiring a JSON content type on
+  // POST forces a CORS preflight, which blocks cross-site form/fetch CSRF.
+  const loopbackNames = (port) => ({
+    hosts: new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]),
+    origins: new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`, `http://[::1]:${port}`]),
+  });
+
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
+    const bound = server.address();
+    const port = bound && bound.port ? bound.port : listen.port;
+    const { hosts, origins } = loopbackNames(port);
+
+    if (!hosts.has(req.headers.host || '')) {
+      res.writeHead(403, { 'content-type': 'text/plain' });
+      res.end('forbidden host');
+      return;
+    }
 
     if (req.method === 'GET' && url.pathname === '/') {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'x-content-type-options': 'nosniff',
+        'content-security-policy':
+          "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:",
+      });
       res.end(fs.readFileSync(pagePath));
       return;
     }
 
     if (req.method === 'GET' && url.pathname === '/api/status') {
-      res.writeHead(200, { 'content-type': 'application/json' });
+      res.writeHead(200, { 'content-type': 'application/json', 'x-content-type-options': 'nosniff' });
       res.end(JSON.stringify({
         state: client.state,
         streams: client.streams.size,
@@ -41,20 +75,37 @@ function createControlServer({ listen, config, client, log }) {
       return;
     }
 
-    if (req.method === 'POST' && url.pathname === '/api/connect') {
-      await readBody(req);
-      if (client.state === 'DISCONNECTED' || client.state === 'AUTH_REQUIRED' || client.state === 'BACKOFF') {
-        client.connect();
+    if (req.method === 'POST' && (url.pathname === '/api/connect' || url.pathname === '/api/disconnect')) {
+      const origin = req.headers.origin;
+      if (origin && !origins.has(origin)) {
+        res.writeHead(403, { 'content-type': 'text/plain' });
+        res.end('forbidden origin');
+        return;
       }
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ state: client.state }));
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/disconnect') {
-      await readBody(req);
-      client.disconnect();
-      res.writeHead(200, { 'content-type': 'application/json' });
+      const ctype = String(req.headers['content-type'] || '').toLowerCase();
+      if (!ctype.includes('application/json')) {
+        res.writeHead(415, { 'content-type': 'text/plain' });
+        res.end('application/json required');
+        return;
+      }
+      try {
+        await readBody(req);
+      } catch {
+        res.writeHead(413, { 'content-type': 'text/plain' });
+        res.end('body too large');
+        return;
+      }
+      if (url.pathname === '/api/connect') {
+        if (client.state === 'DISCONNECTED' || client.state === 'AUTH_REQUIRED' || client.state === 'BACKOFF') {
+          client.connect();
+        }
+      } else {
+        client.disconnect();
+      }
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      });
       res.end(JSON.stringify({ state: client.state }));
       return;
     }

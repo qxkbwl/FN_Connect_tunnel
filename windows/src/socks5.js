@@ -55,6 +55,8 @@ function reply(socket, rep, atyp = 0x01, addr = Buffer.from([0, 0, 0, 0]), port 
   socket.write(Buffer.concat([head, addr, portBuf]));
 }
 
+const MAX_BUFFERED = 256 * 1024;
+
 function handleConnection(socket, client, log) {
   let phase = 'greeting';
   let pending = Buffer.alloc(0);
@@ -62,8 +64,15 @@ function handleConnection(socket, client, log) {
 
   socket.on('error', (err) => log.warn('socks5.socket_error', { error: err.message }));
 
-  socket.on('data', (chunk) => {
+  const onData = (chunk) => {
+    if (phase === 'bridged') return; // the bridge owns the socket from here
     pending = Buffer.concat([pending, chunk]);
+    if (pending.length > MAX_BUFFERED) {
+      log.warn('socks5.buffer_overflow', { buffered: pending.length });
+      reply(socket, REP.GENERAL_FAILURE);
+      socket.destroy();
+      return;
+    }
 
     if (phase === 'greeting') {
       if (pending.length < 2) return;
@@ -110,11 +119,15 @@ function handleConnection(socket, client, log) {
         socket.end();
         return;
       }
-      phase = 'bridging';
+      phase = 'opening';
 
       stream.on('open', () => {
         reply(socket, REP.SUCCEEDED);
+        socket.removeListener('data', onData);
         bridgeSocketToStream(socket, stream, log);
+        if (pending.length) stream.write(pending);
+        pending = Buffer.alloc(0);
+        phase = 'bridged';
       });
       stream.on('open-error', (reason) => {
         const rep = reason === 'TARGET_REFUSED' ? REP.CONNECTION_REFUSED
@@ -124,7 +137,9 @@ function handleConnection(socket, client, log) {
         socket.end();
       });
     }
-  });
+  };
+
+  socket.on('data', onData);
 }
 
 function createSocks5Server({ listen, client, log }) {

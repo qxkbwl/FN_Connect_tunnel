@@ -128,15 +128,16 @@ class TunnelClient extends EventEmitter {
   }
 
   _url() {
-    const q = this.token ? `?token=${encodeURIComponent(this.token)}` : '';
-    return `${this.entryUrl}${this.path}${q}`;
+    return `${this.entryUrl}${this.path}`;
   }
 
   connect() {
     this.closedByUser = false;
     this._clearReconnect();
     this._setState('CONNECTING');
+    const headers = this.token ? { authorization: `Bearer ${this.token}` } : {};
     const ws = new WebSocket(this._url(), {
+      headers,
       rejectUnauthorized: !this.insecure,
       handshakeTimeout: this.limits.connectTimeoutMs,
     });
