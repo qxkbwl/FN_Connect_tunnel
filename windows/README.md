@@ -36,6 +36,8 @@ $env:FN_TUNNEL_TOKEN = "<设备令牌>"
 node src/main.js --config config.json
 ```
 
+也可以直接双击 `start.bat`(会读取同目录的 `config.json`)。
+
 打开 <http://127.0.0.1:18090/> 查看状态、连接/断开。
 
 ### 配置字段
