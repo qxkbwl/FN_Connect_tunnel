@@ -277,12 +277,6 @@ class TunService {
     if (process.platform !== 'win32') {
       throw new Error('TUN is only supported on Windows');
     }
-    for (const file of [HEV_EXE, WINTUN_DLL]) {
-      if (!fs.existsSync(file)) {
-        throw new Error(`missing ${path.basename(file)} in ${VENDOR_DIR}`);
-      }
-      verifyVendorBinary(file);
-    }
     if (!(await this._isAdmin())) {
       throw new Error('TUN requires Administrator privileges');
     }
@@ -302,6 +296,24 @@ class TunService {
       `fn-tunnel-hev-${process.pid}-${Date.now()}.yml`,
     );
     fs.writeFileSync(this._configPath, hevConfig, { mode: 0o600 });
+
+    // Re-check right before spawning: pinning detects tampering, but only a
+    // VENDOR_DIR that is not writable by lower-privileged users closes the
+    // race between this check and CreateProcess.
+    try {
+      for (const file of [HEV_EXE, WINTUN_DLL]) {
+        if (!fs.existsSync(file)) {
+          throw new Error(`missing ${path.basename(file)} in ${VENDOR_DIR}`);
+        }
+        verifyVendorBinary(file);
+      }
+    } catch (err) {
+      try {
+        fs.unlinkSync(this._configPath);
+      } catch {}
+      this._configPath = null;
+      throw err;
+    }
 
     const child = this._spawn(HEV_EXE, [this._configPath], {
       windowsHide: true,
