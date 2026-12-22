@@ -162,10 +162,12 @@ function normalizeEntry(entry, index) {
   }
   const cidr = parseCidr(target);
   if (!cidr) throw new Error(`policy.allowed_targets[${index}] has invalid address: ${target}`);
-  // No tcp_ports means every port is allowed for this address range.
-  const ports = entry.tcp_ports === undefined
+  // tcp_ports must be explicit: an array of ports, or the string "all".
+  // Omitting it allows no port at all, so a typo can never widen access.
+  const raw = entry.tcp_ports;
+  const ports = typeof raw === 'string' && raw.trim().toLowerCase() === 'all'
     ? null
-    : new Set(normalizePortList(entry.tcp_ports, `allowed_targets[${index}].tcp_ports`));
+    : new Set(normalizePortList(raw, `allowed_targets[${index}].tcp_ports`));
   return { ...cidr, ports, text: target };
 }
 

@@ -47,7 +47,7 @@ cp config/config.example.json config/config.json
 | `path` | WebSocket path (default `/wisp/`) |
 | `authorization.required` | Require a device token on upgrade |
 | `authorization.devices[]` | `{ device_id, token }`; one token per device |
-| `policy.allowed_targets[]` | `{ ip | cidr, tcp_ports: [..] }`; default deny |
+| `policy.allowed_targets[]` | `{ ip | cidr, tcp_ports: [..] | "all" }`; default deny (omitted ports = none) |
 | `policy.allow_unsafe_targets` | Opt-in to loopback/link-local/metadata (default `false`) |
 | `policy.allowed_origins[]` | Browser origins allowed on upgrade (empty = reject any `Origin`) |
 | `policy.require_origin` | Reject upgrades without an `Origin` header |

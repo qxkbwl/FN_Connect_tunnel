@@ -21,14 +21,23 @@ test('allows an exact IP and port from the allow-list', () => {
   assert.equal(acl.check('192.168.1.11', 22).allowed, false);
 });
 
-test('an entry without tcp_ports allows every port', () => {
+test('tcp_ports: "all" allows every port on the range', () => {
   const acl = createAcl({
-    allowed_targets: [{ cidr: '192.168.0.0/16' }],
+    allowed_targets: [{ cidr: '192.168.0.0/16', tcp_ports: 'all' }],
   });
   assert.equal(acl.check('192.168.1.10', 22).allowed, true);
   assert.equal(acl.check('192.168.1.10', 65535).allowed, true);
   assert.equal(acl.check('10.1.2.3', 80).allowed, false);
   assert.deepEqual(acl.entries[0].ports, 'all');
+});
+
+test('an entry without tcp_ports allows nothing', () => {
+  const acl = createAcl({
+    allowed_targets: [{ cidr: '192.168.0.0/16' }],
+  });
+  assert.equal(acl.check('192.168.1.10', 22).allowed, false);
+  assert.equal(acl.check('192.168.1.10', 65535).allowed, false);
+  assert.deepEqual(acl.entries[0].ports, []);
 });
 
 test('matches CIDR ranges', () => {
