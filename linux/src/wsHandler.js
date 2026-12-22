@@ -8,6 +8,7 @@ const dns = require('node:dns');
 const net = require('node:net');
 const { WebSocketServer } = require('ws');
 const protocol = require('./protocol');
+const { UdpAssociation } = require('./udpAssociation');
 const { maskDeviceId } = require('./logger');
 
 const WS_OPEN = 1;
@@ -426,8 +427,8 @@ class Session {
   async handleOpen(msg) {
     const requestId = msg.requestId;
     if (this.closed) return;
-    if (msg.transport !== protocol.TRANSPORT.TCP) {
-      this.send(protocol.encodeOpenResult({ requestId, ok: 0, reason: 'UDP_UNSUPPORTED' }));
+    if (msg.transport !== protocol.TRANSPORT.TCP && msg.transport !== protocol.TRANSPORT.UDP) {
+      this.send(protocol.encodeOpenResult({ requestId, ok: 0, reason: 'TRANSPORT_UNSUPPORTED' }));
       return;
     }
     if (this.streams.has(requestId) || this.pendingOpens.has(requestId)) {
@@ -446,6 +447,23 @@ class Session {
     }
     if (gateway.activeStreams + gateway.pendingTotal >= this.limits.max_streams_total) {
       this.send(protocol.encodeOpenResult({ requestId, ok: 0, reason: 'STREAM_LIMIT' }));
+      return;
+    }
+
+    if (msg.transport === protocol.TRANSPORT.UDP) {
+      // A UDP association has no single target: every datagram names its own,
+      // and each one is checked against the ACL in UdpAssociation.
+      const stream = new UdpAssociation({
+        session: this,
+        streamId: requestId,
+        log: this.log.child({ streamId: requestId }),
+      });
+      this.streams.set(requestId, stream);
+      gateway.activeStreams += 1;
+      gateway.streamsByDevice.set(deviceId, deviceStreams + 1);
+      this.send(protocol.encodeOpenResult({ requestId, ok: 1, reason: '' }));
+      this.log.info('udp.open', { streamId: requestId });
+      stream.start();
       return;
     }
 
@@ -554,7 +572,7 @@ class Session {
     });
   }
 
-  async resolveTarget(host, port) {
+  async resolveTarget(host, port, transport = 'tcp') {
     const text = String(host ?? '').trim();
     if (!text) {
       const err = new Error('empty host');
@@ -563,7 +581,7 @@ class Session {
       throw err;
     }
     if (net.isIP(text)) {
-      const verdict = this.acl.check(text, port);
+      const verdict = this.acl.check(text, port, transport);
       if (!verdict.allowed) {
         const err = new Error('target denied');
         err.code = 'TARGET_DENIED';
@@ -589,7 +607,7 @@ class Session {
 
     let detail = 'not-in-allowlist';
     for (const { address } of addresses) {
-      const verdict = this.acl.check(address, port);
+      const verdict = this.acl.check(address, port, transport);
       if (verdict.allowed) return address;
       detail = verdict.detail;
     }

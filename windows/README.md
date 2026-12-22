@@ -12,7 +12,7 @@ windows/
   src/
     main.js         入口:装配 client / SOCKS5 / 端口映射 / 控制页
     tunnelClient.js WSS 连接、状态机、重连、多流、序号有序交付
-    socks5.js       本地 SOCKS5 服务(CONNECT)
+    socks5.js       本地 SOCKS5 服务(CONNECT / UDP ASSOCIATE)
     portForward.js  回环端口映射(如 13389 -> 3389)
     streamBridge.js 本地 socket 与隧道流之间的半关闭桥接
     tun.js          TUN 虚拟网卡(hev-socks5-tunnel + Wintun,仅白名单网段)
@@ -84,9 +84,10 @@ npm test
 
 ## 已实现 / 未实现
 
-- 已实现:SOCKS5 CONNECT、回环端口映射、多流、自动重连(指数退避)、状态机、结构化日志、本地控制页、TUN 虚拟网卡。
+- 已实现:SOCKS5 CONNECT、SOCKS5 UDP ASSOCIATE、回环端口映射、多流、自动重连(指数退避)、状态机、结构化日志、本地控制页、TUN 虚拟网卡。
 - 已实现(流控与可用性):按网关 CREDIT 配额发送,出站有界队列(`limits.streamQueueBytes`)并对本地 socket 施加背压;入站 socket 写满时暂停/恢复 WS 读取;心跳 pong 超时与睡眠唤醒检测后立即重连;单个监听端口被占用时其余组件继续运行,失败原因显示在控制页。
-- 未实现(后续阶段):真实 WebView 登录桥(需要原生 WebView2 helper)、UDP 转发(需同时扩展 Linux 网关协议)、安装包。
+- 已实现(UDP):SOCKS5 UDP ASSOCIATE 中继,TUN 内 UDP 流量经 hev-socks5-tunnel(`udp: 'udp'`)同样走该路径;
+  数据报整体发送、永不拆分,超出网关信用额度时等待而非截断;空闲关联超时回收。
 
-> 登录授权:当前控制页的「打开飞牛登录页」只是占位,真实的内置 WebView 登录桥属后续阶段。
-> 设备令牌由管理员在网关上配置后、通过配置或环境变量提供给客户端。
+> 登录授权:控制页可打开飞牛登录页,登录成功后由内置 WebView2 登录桥回传设备令牌。
+> 设备令牌也可由管理员在网关上配置后、通过配置或环境变量提供给客户端。

@@ -19,7 +19,14 @@ const TYPE_NAMES = Object.freeze(
   Object.fromEntries(Object.entries(TYPES).map(([name, code]) => [code, name])),
 );
 
-const TRANSPORT = Object.freeze({ TCP: 0 });
+const TRANSPORT = Object.freeze({ TCP: 0, UDP: 1 });
+
+// Address header inside a UDP association's DATA payloads, SOCKS5-compatible:
+// [atyp:1][address][port:uint16].
+const ATYP = Object.freeze({ IPV4: 0x01, DOMAIN: 0x03, IPV6: 0x04 });
+
+// Largest UDP payload a single datagram can carry over IPv4.
+const MAX_UDP_PAYLOAD = 65507;
 
 const STATE = Object.freeze({
   READY: 0,
@@ -50,14 +57,96 @@ function assertBuffer(value, name) {
   }
 }
 
-// Truncate a UTF-8 string to at most maxBytes without splitting a code point.
 function utf8Capped(text, maxBytes) {
   const buf = Buffer.from(String(text), 'utf8');
   if (buf.length <= maxBytes) return buf;
   let end = maxBytes;
-  // Back off continuation bytes (10xxxxxx) so we never cut a code point.
   while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1;
   return buf.subarray(0, end);
+}
+
+function ipv6ToBuffer(text) {
+  let s = text.split('%')[0];
+  if (s.includes('.')) {
+    const lastColon = s.lastIndexOf(':');
+    const v4 = s.slice(lastColon + 1).split('.').map(Number);
+    if (v4.length !== 4 || v4.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      throw new ProtocolError(`invalid IPv6 address: ${text}`);
+    }
+    s = `${s.slice(0, lastColon + 1)}${((v4[0] << 8) | v4[1]).toString(16)}:${((v4[2] << 8) | v4[3]).toString(16)}`;
+  }
+  const pieces = s.split('::');
+  if (pieces.length > 2) throw new ProtocolError(`invalid IPv6 address: ${text}`);
+  const head = pieces[0] ? pieces[0].split(':') : [];
+  const tail = pieces.length === 2 && pieces[1] ? pieces[1].split(':') : [];
+  const groups = pieces.length === 2
+    ? [...head, ...Array(8 - head.length - tail.length).fill('0'), ...tail]
+    : head;
+  if (groups.length !== 8) throw new ProtocolError(`invalid IPv6 address: ${text}`);
+  const buf = Buffer.alloc(16);
+  groups.forEach((group, i) => {
+    if (!/^[0-9a-fA-F]{1,4}$/.test(group)) throw new ProtocolError(`invalid IPv6 address: ${text}`);
+    buf.writeUInt16BE(parseInt(group, 16), i * 2);
+  });
+  return buf;
+}
+
+// Encode a SOCKS5-style address header: [atyp][address][port].
+function encodeAddress({ host, port }) {
+  assertUint(port, 0xffff, 'port');
+  const text = String(host ?? '').trim();
+  if (!text) throw new ProtocolError('address host is required');
+  let atyp;
+  let addr;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(text)) {
+    atyp = ATYP.IPV4;
+    addr = Buffer.from(text.split('.').map(Number));
+    if (addr.length !== 4 || addr.some((n) => n > 255)) {
+      throw new ProtocolError(`invalid IPv4 address: ${text}`);
+    }
+  } else if (text.includes(':')) {
+    atyp = ATYP.IPV6;
+    addr = ipv6ToBuffer(text);
+  } else {
+    atyp = ATYP.DOMAIN;
+    addr = Buffer.from(text, 'utf8');
+    if (addr.length === 0 || addr.length > 0xff) throw new ProtocolError('domain exceeds 255 bytes');
+  }
+  const buf = Buffer.allocUnsafe(1 + (atyp === ATYP.DOMAIN ? 1 : 0) + addr.length + 2);
+  let o = 0;
+  buf.writeUInt8(atyp, o); o += 1;
+  if (atyp === ATYP.DOMAIN) {
+    buf.writeUInt8(addr.length, o); o += 1;
+  }
+  addr.copy(buf, o); o += addr.length;
+  buf.writeUInt16BE(port, o);
+  return buf;
+}
+
+// Decode an address header at offset. Returns { atyp, host, port, headerLength }.
+function decodeAddress(buf, offset = 0) {
+  assertBuffer(buf, 'address buffer');
+  needLength(buf, offset + 1, 'address');
+  const atyp = buf.readUInt8(offset);
+  if (atyp === ATYP.IPV4) {
+    needLength(buf, offset + 7, 'IPv4 address');
+    const host = `${buf[offset + 1]}.${buf[offset + 2]}.${buf[offset + 3]}.${buf[offset + 4]}`;
+    return { atyp, host, port: buf.readUInt16BE(offset + 5), headerLength: 7 };
+  }
+  if (atyp === ATYP.IPV6) {
+    needLength(buf, offset + 19, 'IPv6 address');
+    const parts = [];
+    for (let i = 0; i < 16; i += 2) parts.push(buf.readUInt16BE(offset + 1 + i).toString(16));
+    return { atyp, host: parts.join(':'), port: buf.readUInt16BE(offset + 17), headerLength: 19 };
+  }
+  if (atyp === ATYP.DOMAIN) {
+    needLength(buf, offset + 2, 'domain address');
+    const len = buf.readUInt8(offset + 1);
+    needLength(buf, offset + 2 + len + 2, 'domain address');
+    const host = buf.subarray(offset + 2, offset + 2 + len).toString('utf8');
+    return { atyp, host, port: buf.readUInt16BE(offset + 2 + len), headerLength: 4 + len };
+  }
+  throw new ProtocolError(`unknown address type 0x${atyp.toString(16)}`);
 }
 
 function encodeOpen({ requestId, transport = TRANSPORT.TCP, port, host }) {
@@ -247,8 +336,12 @@ module.exports = {
   TYPES,
   TYPE_NAMES,
   TRANSPORT,
+  ATYP,
+  MAX_UDP_PAYLOAD,
   STATE,
   ProtocolError,
+  encodeAddress,
+  decodeAddress,
   encodeOpen,
   encodeOpenResult,
   encodeData,

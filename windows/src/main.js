@@ -23,6 +23,8 @@ async function main() {
       connectTimeoutMs: config.limits.connectTimeoutMs,
       heartbeatMs: config.limits.heartbeatMs,
       streamQueueBytes: config.limits.streamQueueBytes,
+      maxUdpDatagramBytes: config.limits.maxUdpDatagramBytes,
+      udpIdleTimeoutMs: config.limits.udpIdleTimeoutMs,
     },
     log,
   });

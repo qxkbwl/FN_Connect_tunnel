@@ -40,6 +40,20 @@ test('an entry without tcp_ports allows nothing', () => {
   assert.deepEqual(acl.entries[0].ports, []);
 });
 
+test('UDP ports are separate from TCP and deny by default', () => {
+  const tcpOnly = createAcl({ allowed_targets: [{ ip: '192.168.1.10', tcp_ports: 'all' }] });
+  assert.equal(tcpOnly.check('192.168.1.10', 53, 'udp').allowed, false);
+
+  const udpOnly = createAcl({ allowed_targets: [{ ip: '192.168.1.10', udp_ports: [53] }] });
+  assert.equal(udpOnly.check('192.168.1.10', 53, 'udp').allowed, true);
+  assert.equal(udpOnly.check('192.168.1.10', 54, 'udp').allowed, false);
+  assert.equal(udpOnly.check('192.168.1.10', 53, 'tcp').allowed, false);
+
+  const allUdp = createAcl({ allowed_targets: [{ cidr: '10.0.0.0/8', udp_ports: 'all' }] });
+  assert.equal(allUdp.check('10.1.2.3', 5353, 'udp').allowed, true);
+  assert.equal(allUdp.entries[0].udpPorts, 'all');
+});
+
 test('matches CIDR ranges', () => {
   const acl = createAcl({
     allowed_targets: [{ cidr: '192.168.1.0/24', tcp_ports: [8080] }],

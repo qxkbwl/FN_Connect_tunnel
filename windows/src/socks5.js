@@ -1,6 +1,8 @@
 'use strict';
 
+const dgram = require('node:dgram');
 const net = require('node:net');
+const protocol = require('./protocol');
 const { bridgeSocketToStream } = require('./streamBridge');
 
 const REP = {
@@ -56,8 +58,130 @@ function reply(socket, rep, atyp = 0x01, addr = Buffer.from([0, 0, 0, 0]), port 
 }
 
 const MAX_BUFFERED = 256 * 1024;
+const UDP_IDLE_DEFAULT_MS = 60000;
 
-function handleConnection(socket, client, log) {
+// UDP ASSOCIATE: the TCP control connection stays open while datagrams flow
+// over a local UDP relay. Every datagram keeps its SOCKS5 address header, which
+// the tunnel carries verbatim as [address][payload] inside one DATA frame.
+function handleUdpAssociate({ socket, client, log, listen }) {
+  const peerIp = String(socket.remoteAddress || '').replace(/^::ffff:/, '');
+  let stream;
+  try {
+    stream = client.openStream({ host: '', port: 0, transport: protocol.TRANSPORT.UDP });
+  } catch (err) {
+    log.warn('socks5.udp_open_failed', { error: err.message });
+    reply(socket, REP.GENERAL_FAILURE);
+    socket.end();
+    return;
+  }
+
+  let relay = null;
+  let clientEndpoint = null;
+  let closed = false;
+  let idleTimer = null;
+  const idleMs = client.limits?.udpIdleTimeoutMs || UDP_IDLE_DEFAULT_MS;
+
+  const cleanup = (reason) => {
+    if (closed) return;
+    closed = true;
+    clearTimeout(idleTimer);
+    idleTimer = null;
+    if (relay) {
+      try { relay.close(); } catch {}
+      relay = null;
+    }
+    stream.close(reason || 'udp_associate_closed');
+    if (!socket.destroyed) socket.end();
+    log.info('socks5.udp_closed', { reason });
+  };
+
+  const touch = () => {
+    if (!(idleMs > 0) || closed) return;
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => cleanup('udp_idle_timeout'), idleMs);
+    if (idleTimer.unref) idleTimer.unref();
+  };
+
+  socket.on('close', () => cleanup('tcp_closed'));
+  socket.on('error', () => cleanup('tcp_error'));
+
+  stream.on('open-error', (reason) => {
+    log.warn('socks5.udp_open_failed', { reason });
+    reply(socket, reason === 'TARGET_DENIED' ? REP.NOT_ALLOWED : REP.HOST_UNREACHABLE);
+    socket.end();
+  });
+
+  stream.on('open', () => {
+    if (closed) return;
+    const configured = String(listen.host || '');
+    const local = String(socket.localAddress || '').replace(/^::ffff:/, '');
+    const bindHost = configured && configured !== '0.0.0.0' && configured !== '::'
+      ? configured
+      : (local || '127.0.0.1');
+    const family = net.isIPv6(bindHost) ? 'udp6' : 'udp4';
+    relay = dgram.createSocket(family);
+    relay.on('error', (err) => {
+      log.warn('socks5.udp_socket_error', { error: err.message });
+      cleanup('udp_socket_error');
+    });
+    relay.on('message', (msg, rinfo) => {
+      if (closed) return;
+      if (!clientEndpoint) {
+        if (peerIp && rinfo.address !== peerIp) {
+          log.warn('socks5.udp_foreign_source', { source: `${rinfo.address}:${rinfo.port}` });
+          return;
+        }
+        clientEndpoint = { address: rinfo.address, port: rinfo.port };
+      } else if (rinfo.address !== clientEndpoint.address || rinfo.port !== clientEndpoint.port) {
+        return;
+      }
+      if (msg.length < 4 || msg[0] !== 0 || msg[1] !== 0) return;
+      if (msg[2] !== 0) {
+        log.warn('socks5.udp_frag_unsupported');
+        return;
+      }
+      try {
+        protocol.decodeAddress(msg, 3);
+      } catch (err) {
+        log.warn('socks5.udp_bad_datagram', { error: err.message });
+        return;
+      }
+      touch();
+      stream.writeDatagram(msg.subarray(3));
+    });
+    relay.bind(0, bindHost, () => {
+      if (closed) return;
+      const port = relay.address().port;
+      const tail = protocol.encodeAddress({ host: bindHost, port });
+      socket.write(Buffer.concat([Buffer.from([0x05, REP.SUCCEEDED, 0x00]), tail]));
+      log.info('socks5.udp_associate', { address: `${bindHost}:${port}` });
+      touch();
+    });
+  });
+
+  stream.on('data', (bytes) => {
+    if (closed || !relay || !clientEndpoint) return;
+    try {
+      protocol.decodeAddress(bytes, 0);
+    } catch (err) {
+      log.warn('socks5.udp_bad_reply', { error: err.message });
+      return;
+    }
+    const out = Buffer.concat([Buffer.from([0, 0, 0]), bytes]);
+    if (out.length > protocol.MAX_UDP_PAYLOAD + 262) {
+      log.warn('socks5.udp_reply_too_large', { bytes: out.length });
+      return;
+    }
+    relay.send(out, clientEndpoint.port, clientEndpoint.address, (err) => {
+      if (err) log.debug('socks5.udp_send_failed', { error: err.message });
+    });
+    touch();
+  });
+
+  stream.on('close', (reason) => cleanup(reason || 'stream_closed'));
+}
+
+function handleConnection(socket, client, log, listen) {
   let phase = 'greeting';
   let pending = Buffer.alloc(0);
   let stream = null;
@@ -99,9 +223,9 @@ function handleConnection(socket, client, log) {
       pending = pending.subarray(req.consumed);
 
       if (req.cmd === 0x03) {
-        // UDP ASSOCIATE is P2 / out of scope.
-        reply(socket, REP.COMMAND_NOT_SUPPORTED);
-        socket.end();
+        phase = 'udp';
+        socket.removeListener('data', onData);
+        handleUdpAssociate({ socket, client, log, listen });
         return;
       }
       if (req.cmd !== 0x01) {
@@ -143,7 +267,7 @@ function handleConnection(socket, client, log) {
 }
 
 function createSocks5Server({ listen, client, log }) {
-  const server = net.createServer((socket) => handleConnection(socket, client, log));
+  const server = net.createServer((socket) => handleConnection(socket, client, log, listen));
   return {
     server,
     listen() {

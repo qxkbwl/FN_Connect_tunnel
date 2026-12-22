@@ -16,7 +16,7 @@
 
 | type | 名称 | payload |
 |---|---|---|
-| 0x01 | OPEN | `requestId:uint32` `transport:uint8`(0=TCP) `port:uint16` `hostLen:uint8` `host:utf8` |
+| 0x01 | OPEN | `requestId:uint32` `transport:uint8`(0=TCP, 1=UDP) `port:uint16` `hostLen:uint8` `host:utf8` |
 | 0x02 | OPEN_RESULT | `requestId:uint32` `ok:uint8` `reasonLen:uint16` `reason:utf8` |
 | 0x03 | DATA | `streamId:uint32` `seq:uint32` `bytes`(余下全部) |
 | 0x04 | CREDIT | `streamId:uint32` `bytes:uint32` |
@@ -42,10 +42,14 @@
 ## 4. 本地 SOCKS5 接口（客户端内部）
 
 - 监听 `127.0.0.1:1080`（可配置）。
-- 只支持 CONNECT（TCP）。UDP ASSOCIATE 属 P2，先返回 unsupported。
+- CONNECT（TCP）与 UDP ASSOCIATE 均已支持。
 - CONNECT 成功后，把目标 `host:port` 封成 `OPEN` 发到网关；网关拨号成功才回 SOCKS5 成功。
+- UDP ASSOCIATE 先以 `transport=1`、空 `host`/`port=0` 打开一条关联流（网关按 UDP 端口 ACL 逐目标校验）。
+  中继收到的每个数据报去掉 3 字节 SOCKS5 头（RSV/RSV/FRAG，FRAG 必须为 0），
+  在 `DATA` 负载里前置地址头 `[atyp][addr][port]`（atyp 1=IPv4 3=域名 4=IPv6），一个数据报一个 `DATA`，绝不拆分。
+  网关回包同样带地址头；客户端回给应用时补回 `[0,0,0]` 前缀。单个数据报上限 65507 字节。
 
 ## 5. 错误码
 
 `AUTH_REQUIRED AUTH_DENIED APP_ORIGIN_MISMATCH CERT_INVALID WSS_TIMEOUT WSS_REJECTED
-TARGET_DENIED TARGET_REFUSED DIAL_TIMEOUT UDP_UNSUPPORTED PORT_IN_USE BRIDGE_BACKPRESSURE`
+TARGET_DENIED TARGET_REFUSED DIAL_TIMEOUT TRANSPORT_UNSUPPORTED PORT_IN_USE BRIDGE_BACKPRESSURE`

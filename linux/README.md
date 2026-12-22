@@ -47,7 +47,7 @@ cp config/config.example.json config/config.json
 | `path` | WebSocket path (default `/wisp/`) |
 | `authorization.required` | Require a device token on upgrade |
 | `authorization.devices[]` | `{ device_id, token }`; one token per device |
-| `policy.allowed_targets[]` | `{ ip | cidr, tcp_ports: [..] | "all" }`; default deny (omitted ports = none) |
+| `policy.allowed_targets[]` | `{ ip | cidr, tcp_ports: [..] | "all", udp_ports: [..] | "all" }`; default deny (omitted ports = none) |
 | `policy.allow_unsafe_targets` | Opt-in to loopback/link-local/metadata (default `false`) |
 | `policy.allowed_origins[]` | Browser origins allowed on upgrade (empty = reject any `Origin`) |
 | `policy.require_origin` | Reject upgrades without an `Origin` header |
@@ -119,8 +119,11 @@ No privileged mode, Docker socket or host networking is used.
 - TLS is expected to terminate at the FN Connect / reverse-proxy entry in
   front of this service; direct plaintext exposure to the internet is not
   supported.
-- UDP is not implemented in this phase (`OPEN` with a non-TCP transport gets
-  `UDP_UNSUPPORTED`).
+- UDP is supported as associations (`OPEN` with `transport=1`): every datagram
+  carries a SOCKS5-style address header and is checked against `udp_ports`
+  per target. Replies are accepted only from a source the client sent to, so
+  the gateway never becomes an open relay. An unknown transport gets
+  `TRANSPORT_UNSUPPORTED`.
 - `CREDIT` is advisory: outbound flow control is enforced by per-stream and
   per-device byte queues that pause the upstream socket, plus WebSocket send
   callbacks.

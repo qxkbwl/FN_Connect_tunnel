@@ -57,6 +57,27 @@ test('outbound data is split into MAX_CHUNK frames with increasing seq', () => {
   assert.deepEqual(client.sent.map((m) => m.seq), [0, 1, 2, 3]);
 });
 
+test('a datagram is never split, even when credit is partial', () => {
+  const { client, stream } = makeStream({ streamQueueBytes: 131072 });
+  const datagram = Buffer.alloc(2000, 7);
+  stream.writeDatagram(datagram);
+  stream._onCredit(1000);
+  assert.equal(client.sent.length, 0, 'wait for the whole datagram to fit');
+  stream._onCredit(1000);
+  assert.equal(client.sent.length, 1);
+  assert.equal(client.sent[0].bytes.length, 2000);
+  assert.deepEqual(client.sent[0].bytes, datagram);
+});
+
+test('an oversized datagram is dropped without breaking the stream', () => {
+  const { client, stream } = makeStream({ maxUdpDatagramBytes: 100 });
+  stream.writeDatagram(Buffer.alloc(101));
+  stream._onCredit(1000);
+  assert.equal(client.sent.length, 0);
+  stream.writeDatagram(Buffer.alloc(100));
+  assert.equal(client.sent.length, 1);
+});
+
 test('drain fires once the queue drops to the low watermark', () => {
   const { stream } = makeStream({ streamQueueBytes: 131072 });
   let drains = 0;

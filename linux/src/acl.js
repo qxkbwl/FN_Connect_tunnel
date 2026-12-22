@@ -168,14 +168,19 @@ function normalizeEntry(entry, index) {
   const ports = typeof raw === 'string' && raw.trim().toLowerCase() === 'all'
     ? null
     : new Set(normalizePortList(raw, `allowed_targets[${index}].tcp_ports`));
-  return { ...cidr, ports, text: target };
+  // UDP is separate and also deny-by-default: omitting udp_ports allows none.
+  const rawUdp = entry.udp_ports;
+  const udpPorts = typeof rawUdp === 'string' && rawUdp.trim().toLowerCase() === 'all'
+    ? null
+    : new Set(normalizePortList(rawUdp, `allowed_targets[${index}].udp_ports`));
+  return { ...cidr, ports, udpPorts, text: target };
 }
 
 function createAcl(policy = {}) {
   const entries = (policy.allowed_targets ?? []).map(normalizeEntry);
   const allowUnsafe = policy.allow_unsafe_targets === true;
 
-  function check(ip, port) {
+  function check(ip, port, transport = 'tcp') {
     const addr = normalizeAddress(ip);
     if (!addr) {
       return { allowed: false, reason: 'TARGET_DENIED', detail: 'invalid-address' };
@@ -191,7 +196,8 @@ function createAcl(policy = {}) {
     }
     for (const entry of entries) {
       if (entry.family !== addr.family) continue;
-      if (entry.ports && !entry.ports.has(port)) continue;
+      const ports = transport === 'udp' ? entry.udpPorts : entry.ports;
+      if (ports && !ports.has(port)) continue;
       if (matchPrefix(addr.value, entry.base, entry.prefix, entry.bits)) {
         return { allowed: true, reason: null, detail: null };
       }
@@ -211,6 +217,7 @@ function createAcl(policy = {}) {
       base: e.base,
       prefix: e.prefix,
       ports: e.ports ? [...e.ports] : 'all',
+      udpPorts: e.udpPorts ? [...e.udpPorts] : (e.udpPorts === null ? 'all' : []),
       text: e.text,
     })),
   };

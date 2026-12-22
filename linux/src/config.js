@@ -119,7 +119,19 @@ function loadConfig(filePath) {
     metrics_interval_sec: Number(policy.metrics_interval_sec ?? policyLimits.metrics_interval_sec ?? 30),
     heartbeat_interval_sec: Number(
       policy.heartbeat_interval_sec ?? policyLimits.heartbeat_interval_sec ?? 30),
+    udp_idle_timeout_sec: positiveInt(
+      policy.udp_idle_timeout_sec ?? policyLimits.udp_idle_timeout_sec, 60, 'udp_idle_timeout_sec'),
+    max_udp_payload_bytes: positiveInt(
+      policy.max_udp_payload_bytes ?? policyLimits.max_udp_payload_bytes, 65507, 'max_udp_payload_bytes'),
   };
+  if (limits.max_udp_payload_bytes > 65507) {
+    throw new ConfigError('max_udp_payload_bytes must be <= 65507');
+  }
+  // A datagram is sent whole, so one must fit inside the initial credit window.
+  if (limits.max_udp_payload_bytes + 262 > limits.stream_queue_bytes) {
+    throw new ConfigError('stream_queue_bytes must be >= max_udp_payload_bytes + 262');
+  }
+  limits.udp_idle_timeout_ms = limits.udp_idle_timeout_sec * 1000;
   const dialTimeoutSec = Number(policy.dial_timeout_sec ?? 10);
   if (!(dialTimeoutSec > 0)) throw new ConfigError('policy.dial_timeout_sec must be > 0');
   limits.dial_timeout_ms = Math.round(dialTimeoutSec * 1000);

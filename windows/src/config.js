@@ -23,6 +23,8 @@ const DEFAULTS = Object.freeze({
     streamQueueBytes: 262144,
     connectTimeoutMs: 10000,
     heartbeatMs: 30000,
+    maxUdpDatagramBytes: 65507,
+    udpIdleTimeoutMs: 60000,
   },
   logging: { level: 'info' },
 });

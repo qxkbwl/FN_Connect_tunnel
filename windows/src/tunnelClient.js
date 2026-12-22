@@ -9,12 +9,13 @@ const BACKOFF_STEPS = [1000, 2000, 4000, 8000, 16000, 30000];
 
 // One logical tunnel stream (maps a local socket to a remote target).
 class ClientStream extends EventEmitter {
-  constructor({ client, streamId, host, port, log }) {
+  constructor({ client, streamId, host, port, transport, log }) {
     super();
     this.client = client;
     this.streamId = streamId;
     this.host = host;
     this.port = port;
+    this.transport = transport;
     this.log = log;
     this.seqOut = 0;
     this.seqInExpected = 0;
@@ -39,12 +40,15 @@ class ClientStream extends EventEmitter {
   _flush() {
     while (!this.closed && this.queue.length && this.credit > 0) {
       const head = this.queue[0];
-      const n = Math.min(head.length, this.credit);
-      const part = head.subarray(0, n);
+      // A datagram must leave in one DATA frame: never split it, even when
+      // credit is partial. Wait until the whole datagram fits the window.
+      if (head.datagram && this.credit < head.bytes.length) break;
+      const n = head.datagram ? head.bytes.length : Math.min(head.bytes.length, this.credit);
+      const part = head.bytes.subarray(0, n);
       this.credit -= n;
       this.queuedBytes -= n;
-      if (n === head.length) this.queue.shift();
-      else this.queue[0] = head.subarray(n);
+      if (n === head.bytes.length) this.queue.shift();
+      else this.queue[0] = { bytes: head.bytes.subarray(n), datagram: false };
       this._sendChunk(part);
     }
     if (this.queuedBytes <= this.lowWatermark) this.emit('drain');
@@ -56,9 +60,26 @@ class ClientStream extends EventEmitter {
     if (!Buffer.isBuffer(bytes)) bytes = Buffer.from(bytes);
     if (bytes.length === 0 || this.closed) return true;
     for (let offset = 0; offset < bytes.length; offset += MAX_CHUNK) {
-      this.queue.push(bytes.subarray(offset, Math.min(offset + MAX_CHUNK, bytes.length)));
-      this.queuedBytes += Math.min(MAX_CHUNK, bytes.length - offset);
+      const end = Math.min(offset + MAX_CHUNK, bytes.length);
+      this.queue.push({ bytes: bytes.subarray(offset, end), datagram: false });
+      this.queuedBytes += end - offset;
     }
+    this._flush();
+    return this.queuedBytes <= this.lowWatermark;
+  }
+
+  // Push one datagram (address header + payload) as a single DATA frame.
+  // Oversized datagrams are dropped: a UDP sender gets no error channel.
+  writeDatagram(bytes) {
+    if (!Buffer.isBuffer(bytes)) bytes = Buffer.from(bytes);
+    if (bytes.length === 0 || this.closed) return true;
+    const max = this.client.limits?.maxUdpDatagramBytes || protocol.MAX_UDP_PAYLOAD;
+    if (bytes.length > max) {
+      this.log.warn('udp.datagram_too_large', { bytes: bytes.length, max });
+      return true;
+    }
+    this.queue.push({ bytes, datagram: true });
+    this.queuedBytes += bytes.length;
     this._flush();
     return this.queuedBytes <= this.lowWatermark;
   }
@@ -393,7 +414,7 @@ class TunnelClient extends EventEmitter {
 
   // Open a stream to a remote target. Returns a ClientStream immediately;
   // listen for 'open' / 'open-error' / 'data' / 'fin' / 'close'.
-  openStream({ host, port }) {
+  openStream({ host, port, transport = protocol.TRANSPORT.TCP }) {
     if (this.ws && this.ws.readyState !== this.WebSocketImpl.OPEN) {
       throw new Error('tunnel not connected');
     }
@@ -408,11 +429,15 @@ class TunnelClient extends EventEmitter {
       streamId: id,
       host,
       port,
+      transport,
       log: this.log.child({ streamId: id }),
     });
     this.streams.set(id, stream);
-    this._send(protocol.encodeOpen({ requestId: id, transport: protocol.TRANSPORT.TCP, port, host }));
-    this.log.info('stream.open', { streamId: id, target: `${host}:${port}` });
+    this._send(protocol.encodeOpen({ requestId: id, transport, port, host }));
+    this.log.info('stream.open', {
+      streamId: id,
+      target: transport === protocol.TRANSPORT.UDP ? 'udp-associate' : `${host}:${port}`,
+    });
     return stream;
   }
 }

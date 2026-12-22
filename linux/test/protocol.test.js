@@ -125,3 +125,25 @@ test('decodeMessage rejects malformed input', () => {
 test('encodeData rejects non-Buffer payloads', () => {
   assert.throws(() => protocol.encodeData({ streamId: 1, seq: 0, bytes: 'nope' }), protocol.ProtocolError);
 });
+
+test('address headers round-trip IPv4, IPv6 and domains', () => {
+  const cases = [
+    { host: '192.168.1.10', port: 18081, atyp: protocol.ATYP.IPV4, length: 7 },
+    { host: 'fd00::1', port: 443, atyp: protocol.ATYP.IPV6, length: 19 },
+    { host: 'example.com', port: 53, atyp: protocol.ATYP.DOMAIN, length: 15 },
+  ];
+  for (const c of cases) {
+    const buf = protocol.encodeAddress(c);
+    const out = protocol.decodeAddress(buf, 0);
+    assert.equal(out.atyp, c.atyp);
+    assert.equal(out.port, c.port);
+    assert.equal(out.headerLength, c.length);
+    if (c.atyp === protocol.ATYP.IPV6) assert.equal(require('node:net').isIPv6(out.host), true);
+    else assert.equal(out.host, c.host);
+  }
+  // Offset decoding and truncation.
+  const framed = Buffer.concat([Buffer.from([9, 9, 9]), protocol.encodeAddress({ host: '10.0.0.1', port: 22 })]);
+  assert.equal(protocol.decodeAddress(framed, 3).host, '10.0.0.1');
+  assert.throws(() => protocol.decodeAddress(framed, 4), protocol.ProtocolError);
+  assert.throws(() => protocol.encodeAddress({ host: 'x'.repeat(256), port: 1 }), protocol.ProtocolError);
+});
