@@ -107,6 +107,7 @@ class TunnelVpnService : VpnService() {
                 },
             )
         } catch (_: Exception) {
+            conf.delete()
             releaseResources(stopService = true)
             return
         }
@@ -121,7 +122,14 @@ class TunnelVpnService : VpnService() {
             releaseResources(stopService = true)
             return
         }
-        startForegroundNotification()
+        try {
+            startForegroundNotification()
+        } catch (_: Exception) {
+            // If the notification/foreground promotion fails, stop the native
+            // tunnel and release the tun fd instead of leaving an untracked
+            // VPN running.
+            releaseResources(stopService = true)
+        }
     }
 
     private fun startForegroundNotification() {

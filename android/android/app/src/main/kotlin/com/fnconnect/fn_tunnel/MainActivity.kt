@@ -2,7 +2,9 @@ package com.fnconnect.fn_tunnel
 
 import android.app.Activity
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.VpnService
+import android.webkit.CookieManager
 import hev.htproxy.TProxyService
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -45,6 +47,120 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, NETWORK_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "localNetwork" -> result.success(localNetwork())
+                    else -> result.notImplemented()
+                }
+            }
+        val cookies = CookieManager.getInstance()
+        cookies.setAcceptCookie(true)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, COOKIE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                val args = call.arguments as? Map<*, *>
+                when (call.method) {
+                    "getCookies" -> {
+                        val url = args?.get("url") as? String
+                        if (url == null) {
+                            result.error("bad_args", "missing url", null)
+                        } else {
+                            try {
+                                result.success(cookies.getCookie(url) ?: "")
+                            } catch (e: Exception) {
+                                // Report failure so the Dart side keeps the stored jar intact.
+                                result.error("cookie_error", e.message ?: "getCookie failed", null)
+                            }
+                        }
+                    }
+                    "setCookies" -> {
+                        val url = args?.get("url") as? String
+                        val cookie = args?.get("cookie") as? String
+                        val domainArg = (args?.get("domain") as? String)?.trim().orEmpty()
+                        if (url == null || cookie == null) {
+                            result.error("bad_args", "missing url or cookie", null)
+                        } else {
+                            try {
+                                val pairs = cookie.split(';')
+                                    .map { it.trim() }
+                                    .filter { it.contains('=') }
+                                val domain = if (validCookieDomain(domainArg)) "; Domain=$domainArg" else ""
+                                val secure = if (url.startsWith("https://")) "; Secure" else ""
+                                for (pair in pairs) {
+                                    cookies.setCookie(url, "$pair; Path=/$domain$secure")
+                                }
+                                cookies.flush()
+                                result.success(pairs.size)
+                            } catch (e: Exception) {
+                                result.error("cookie_error", e.message ?: "setCookie failed", null)
+                            }
+                        }
+                    }
+                    "removeHostCookies" -> {
+                        val url = args?.get("url") as? String
+                        val names = (args?.get("names") as? List<*>)
+                            ?.filterIsInstance<String>()
+                            .orEmpty()
+                        if (url == null) {
+                            result.error("bad_args", "missing url", null)
+                        } else {
+                            try {
+                                val secure = if (url.startsWith("https://")) "; Secure" else ""
+                                var removed = 0
+                                for (name in names) {
+                                    if (!COOKIE_NAME.matches(name)) continue
+                                    // Expire only the host-only cookie; a Domain cookie
+                                    // with the same name is a separate key and survives.
+                                    cookies.setCookie(
+                                        url,
+                                        "$name=; Path=/; Max-Age=0; " +
+                                            "Expires=Thu, 01 Jan 1970 00:00:00 GMT$secure",
+                                    )
+                                    removed++
+                                }
+                                cookies.flush()
+                                result.success(removed)
+                            } catch (e: Exception) {
+                                result.error("cookie_error", e.message ?: "removeCookie failed", null)
+                            }
+                        }
+                    }
+                    "flushCookies" -> {
+                        cookies.flush()
+                        result.success(true)
+                    }
+                    "clearCookies" -> {
+                        cookies.removeAllCookies { removed ->
+                            cookies.flush()
+                            result.success(removed ?: true)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun localNetwork(): Map<String, Any> {
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val network = connectivity?.activeNetwork
+        val properties = if (network == null) {
+            null
+        } else {
+            connectivity?.getLinkProperties(network)
+        }
+        if (properties == null) return mapOf("addresses" to emptyList<String>())
+        val addresses = properties.linkAddresses.mapNotNull { link ->
+            val raw = link.address?.hostAddress ?: return@mapNotNull null
+            val host = raw.substringBefore('%')
+            if (host.isEmpty()) return@mapNotNull null
+            "$host/${link.prefixLength}"
+        }
+        return mapOf("addresses" to addresses)
+    }
+
+    private fun validCookieDomain(domain: String): Boolean {
+        if (!domain.startsWith(".") || domain.length <= 1 || domain.contains("..")) return false
+        return domain.drop(1).all { it.isLetterOrDigit() || it == '.' || it == '-' }
     }
 
     private fun requestVpnConsent(result: MethodChannel.Result) {
@@ -58,7 +174,12 @@ class MainActivity : FlutterActivity() {
             return
         }
         pendingVpnConsent = result
-        startActivityForResult(consent, VPN_REQUEST_CODE)
+        try {
+            startActivityForResult(consent, VPN_REQUEST_CODE)
+        } catch (e: Exception) {
+            pendingVpnConsent = null
+            result.error("consent_error", e.message ?: "failed to show VPN consent", null)
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -67,6 +188,15 @@ class MainActivity : FlutterActivity() {
         val pending = pendingVpnConsent
         pendingVpnConsent = null
         pending?.success(resultCode == Activity.RESULT_OK)
+    }
+
+    override fun onDestroy() {
+        // Never leave the Dart await prepare() hanging or retain its Result
+        // when the activity goes away with the consent dialog still open.
+        val pending = pendingVpnConsent
+        pendingVpnConsent = null
+        pending?.error("cancelled", "activity destroyed before VPN consent result", null)
+        super.onDestroy()
     }
 
     private fun startVpn(args: Map<*, *>) {
@@ -92,6 +222,9 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val VPN_CHANNEL = "fn_tunnel/vpn"
+        private const val NETWORK_CHANNEL = "fn_tunnel/network"
+        private const val COOKIE_CHANNEL = "fn_tunnel/cookies"
         private const val VPN_REQUEST_CODE = 0x5601
+        private val COOKIE_NAME = Regex("^[A-Za-z0-9_.-]+$")
     }
 }

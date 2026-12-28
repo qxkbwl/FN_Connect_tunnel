@@ -6,142 +6,1009 @@
   <title>FN Connect 隧道</title>
   <style>
     :root { color-scheme: light dark; }
-    body { font: 14px/1.5 system-ui, "Segoe UI", sans-serif; margin: 0; padding: 24px; max-width: 760px; }
-    h1 { font-size: 20px; margin: 0 0 16px; }
-    .card { border: 1px solid rgba(127,127,127,.35); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body { font: 14px/1.5 system-ui, "Segoe UI", sans-serif; margin: 0; display: flex; flex-direction: column; overflow: hidden; }
+    h1 { font-size: 20px; margin: 0 0 12px; }
+    .appHeader { flex: none; height: 56px; z-index: 5; background: Canvas; border-bottom: 1px solid rgba(127,127,127,.25); display: flex; align-items: center; gap: 4px; padding: 0 8px; }
+    .menuToggle { width: 44px; height: 44px; border: 0; border-radius: 50%; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: transparent; color: inherit; }
+    .menuToggle:hover { background: rgba(127,127,127,.12); }
+    .brand { font-weight: 600; font-size: 18px; margin-left: 4px; }
+    .appBody { flex: 1; display: flex; min-height: 0; }
+    .sidebar { flex: none; width: 68px; overflow-y: auto; overflow-x: hidden; border-right: 1px solid rgba(127,127,127,.25); background: Canvas; padding: 8px 6px; transition: width .16s ease; }
+    .sidebar.expanded { width: 208px; }
+    .navItem { width: 100%; height: 48px; min-height: 48px; border: 0; background: transparent; padding: 0; margin: 0 0 4px; border-radius: 24px; cursor: pointer; font: inherit; color: inherit; display: flex; align-items: center; overflow: hidden; text-align: left; }
+    .navItem:hover { background: rgba(127,127,127,.12); }
+    .navItem:focus-visible { outline: 2px solid #1565c0; outline-offset: 2px; }
+    .navItem.active { background: #1565c022; color: #1565c0; font-weight: 600; }
+    .navIcon { flex: none; width: 56px; height: 48px; display: inline-flex; align-items: center; justify-content: center; }
+    .navIcon svg { width: 22px; height: 22px; fill: currentColor; display: block; }
+    .sidebar.expanded .navIcon { width: 44px; }
+    .navLabel { display: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 8px; }
+    .sidebar.expanded .navLabel { display: inline; }
+    .content { flex: 1; overflow-y: auto; min-width: 0; }
+    main { max-width: 980px; margin: 0 auto; padding: 0 24px 24px; min-width: 0; }
+    .card { border: 1px solid rgba(127,127,127,.35); border-radius: 10px; padding: 16px; margin-bottom: 16px; margin-top: 16px; }
+    .card.compact { padding: 12px 16px; }
     .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-    .state { font-weight: 600; padding: 2px 10px; border-radius: 999px; background: #8883; }
-    .state.READY { background: #2e7d3233; color: #2e7d32; }
-    .state.AUTH_REQUIRED { background: #c6282833; color: #c62828; }
-    .state.BACKOFF, .state.CONNECTING { background: #ef6c0033; color: #ef6c00; }
-    button { font: inherit; padding: 8px 16px; border-radius: 8px; border: 1px solid rgba(127,127,127,.5); background: transparent; cursor: pointer; }
+    .row.between { justify-content: space-between; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px; border: 1px solid rgba(127,127,127,.4); font-size: 13px; white-space: nowrap; }
+    .pill::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: #999; flex: none; }
+    .pill.ok::before { background: #2e7d32; }
+    .pill.warn::before { background: #ef6c00; }
+    .pill.err::before { background: #c62828; }
+    .statusHead { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+    .statusDot { width: 12px; height: 12px; border-radius: 50%; background: #999; flex: none; }
+    .statusDot.ok { background: #2e7d32; }
+    .statusDot.warn { background: #ef6c00; }
+    .statusDot.err { background: #c62828; }
+    .statusTitle { font-size: 17px; font-weight: 600; }
+    .statusMeta { display: flex; gap: 4px 14px; flex-wrap: wrap; margin-top: 8px; font-size: 13px; opacity: .75; font-variant-numeric: tabular-nums; }
+    .loginRow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    button { font: inherit; padding: 8px 16px; border-radius: 8px; border: 1px solid rgba(127,127,127,.5); background: transparent; color: inherit; cursor: pointer; }
     button.primary { background: #1565c0; color: #fff; border-color: #1565c0; }
     button.danger { background: #c62828; color: #fff; border-color: #c62828; }
+    button.small { padding: 5px 10px; }
+    .tunToggle { width: 100%; min-height: 96px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border-radius: 12px; border-width: 2px; padding: 14px 16px; }
+    .tunToggleLabel { font-size: 13px; opacity: .85; }
+    .tunToggleState { font-size: 26px; font-weight: 700; line-height: 1.2; }
+    .tunToggleHint { font-size: 12px; opacity: .85; }
+    .tunToggle.on { background: #2e7d32; border-color: #2e7d32; color: #fff; }
+    .tunToggle.off { background: #1565c0; border-color: #1565c0; color: #fff; }
+    .tunToggle.err { border-color: #c62828; color: #c62828; }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+    button[aria-busy="true"] { cursor: progress; }
+    button[aria-busy="true"]::before {
+      content: '';
+      display: inline-block;
+      width: 12px;
+      height: 12px;
+      margin-right: 8px;
+      vertical-align: -2px;
+      border: 2px solid currentColor;
+      border-right-color: transparent;
+      border-radius: 50%;
+      animation: btn-spin .7s linear infinite;
+    }
+    @keyframes btn-spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) {
+      button[aria-busy="true"]::before { animation: none; }
+    }
     dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
     dt { opacity: .7; }
     dd { margin: 0; font-variant-numeric: tabular-nums; }
     code { background: #8882; padding: 1px 6px; border-radius: 4px; }
     .hint { opacity: .7; font-size: 13px; }
+    .errorText { color: #c62828; font-size: 13px; }
+    .textInput { flex: 1; min-width: 200px; font: inherit; padding: 6px 10px; border-radius: 8px; border: 1px solid rgba(127,127,127,.5); background: transparent; color: inherit; }
+    .sectionTitle { font-weight: 600; margin: 0 0 8px; }
+    .divider { border: 0; border-top: 1px solid rgba(127,127,127,.25); margin: 12px 0; }
+    .tutorialCard p { margin: 0 0 8px; }
+    .tutorialCard p:last-child { margin-bottom: 0; }
+    dialog { border: 1px solid rgba(127,127,127,.5); border-radius: 12px; padding: 0; max-width: 720px; width: calc(100% - 48px); background: Canvas; color: CanvasText; }
+    dialog::backdrop { background: rgba(0,0,0,.45); }
+    .dlgBody { padding: 20px 22px; }
+    .dlgTitle { font-size: 17px; font-weight: 600; color: #c62828; margin: 0 0 12px; }
+    .dlgHint { margin: 0 0 12px; }
+    .dlgDetail { font-family: ui-monospace, Consolas, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-all; background: #8882; padding: 10px; border-radius: 8px; max-height: 160px; overflow: auto; }
+    .dlgLog { font-family: ui-monospace, Consolas, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-all; background: #8882; padding: 10px; border-radius: 8px; max-height: 220px; overflow: auto; margin-top: 12px; }
+    .dlgActions { padding: 0 22px 18px; display: flex; gap: 10px; justify-content: flex-end; }
+    .notice { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); max-width: min(680px, calc(100% - 32px)); padding: 10px 16px; border-radius: 10px; background: #263238; color: #fff; box-shadow: 0 4px 16px rgba(0,0,0,.28); z-index: 20; font-size: 13px; }
+    .notice.error { background: #c62828; }
+    @media (max-width: 640px) {
+      main { padding: 0 12px 16px; }
+      .textInput { min-width: 140px; }
+    }
   </style>
 </head>
 <body>
-  <h1>FN Connect 隧道 · Windows 客户端</h1>
+  <header class="appHeader">
+    <button id="menuToggle" class="menuToggle" type="button" aria-label="展开菜单" aria-expanded="false" title="展开菜单">
+      <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </button>
+    <div class="brand">FN Tunnel</div>
+  </header>
 
-  <div class="card">
-    <div class="row" style="justify-content: space-between;">
-      <div class="row">状态 <span id="state" class="state">…</span></div>
-      <div class="row">
-        <button id="connect" class="primary">连接</button>
-        <button id="disconnect" class="danger">断开</button>
-      </div>
+  <div class="appBody">
+    <aside id="sidebar" class="sidebar" aria-label="功能导航">
+      <button class="navItem active" data-panel="status" type="button" aria-label="状态" title="状态">
+        <span class="navIcon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 9l2 2c4.97-4.97 13.03-4.97 18 0l2-2C16.93 2.93 7.08 2.93 1 9zm8 8l3 3 3-3a4.24 4.24 0 0 0-6 0zm-4-4l2 2a7.07 7.07 0 0 1 10 0l2-2C15.14 9.14 8.87 9.14 5 13z"/></svg></span>
+        <span class="navLabel">状态</span>
+      </button>
+      <button class="navItem" data-panel="login" type="button" aria-label="FN Connect 登录" title="FN Connect 登录">
+        <span class="navIcon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 7l-1.41 1.41L12.17 11H3v2h9.17l-2.58 2.59L11 17l5-5-5-5zm7-2h-4v2h4v10h-4v2h4c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2z"/></svg></span>
+        <span class="navLabel">FN Connect 登录</span>
+      </button>
+      <button class="navItem" data-panel="overview" type="button" aria-label="网关连接" title="网关连接">
+        <span class="navIcon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.38 8.57l-1.23 1.85a8 8 0 0 1-.22 7.58H5.07A8 8 0 0 1 15.58 6.85l1.85-1.23A10 10 0 0 0 3.35 19a2 2 0 0 0 1.72 1h13.85a2 2 0 0 0 1.74-1 10 10 0 0 0-.27-10.44zm-9.79 6.84a2 2 0 0 0 2.83 0l5.66-8.49-8.49 5.66a2 2 0 0 0 0 2.83z"/></svg></span>
+        <span class="navLabel">网关连接</span>
+      </button>
+      <button class="navItem" data-panel="forward" type="button" aria-label="代理与转发" title="代理与转发">
+        <span class="navIcon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.99 11L3 15l3.99 4v-3H14v-2H6.99v-3zM21 9l-3.99-4v3H10v2h7.01v3L21 9z"/></svg></span>
+        <span class="navLabel">代理与转发</span>
+      </button>
+      <button class="navItem" data-panel="tutorial" type="button" aria-label="新手教程" title="新手教程">
+        <span class="navIcon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 4c-1.11-.35-2.33-.5-3.5-.5-1.95 0-4.05.4-5.5 1.5-1.45-1.1-3.55-1.5-5.5-1.5S2.45 3.9 1 5v14.65c0 .25.25.5.5.5.1 0 .15-.05.25-.05C3.1 19.45 5.05 19 6.5 19c1.95 0 4.05.4 5.5 1.5 1.45-1.1 3.55-1.5 5.5-1.5 1.45 0 3.4.45 5.25 1.15.1.05.15.05.25.05.25 0 .5-.25.5-.5V5c-.6-.45-1.25-.75-2-1zm0 13.5c-1.1-.35-2.3-.5-3.5-.5-1.7 0-4.15.65-5.5 1.5v-12c1.35-.85 3.8-1.5 5.5-1.5 1.2 0 2.4.15 3.5.5v12zM11 8h4v2h-4V8zm0 3h4v2h-4v-2z"/></svg></span>
+        <span class="navLabel">新手教程</span>
+      </button>
+    </aside>
+
+    <div class="content">
+  <main>
+      <section class="panel" id="panel-tutorial" hidden>
+        <h1>新手教程</h1>
+
+        <div class="card tutorialCard" style="margin-top:0;">
+          <p class="sectionTitle">第一步：部署网关并保持容器名</p>
+          <p><strong>网关 Docker 容器名必须保持为 <code>fn-tunnel-gateway</code></strong>，不要重命名容器，也不要修改 <code>docker-compose</code> 中的 <code>container_name</code>，否则登录后自动识别网关服务会失败。</p>
+          <p>先在飞牛中部署隧道网关服务。登录成功后客户端会自动打开飞牛 Docker 中的 <code>fn-tunnel-gateway</code> 容器，通过「快捷访问」获取网关入口地址并自动回填「网关连接」→「隧道入口」；获取到的 HTTPS 入口会自动转换为 <code>wss://</code>。</p>
+          <p>如需手工填写入口，获取规则是 Docker 容器 ID 后面加上 <code>-0</code>，再拼接设置的 FN ID 域名：
+            <code>wss://&lt;Docker 容器 ID&gt;-0.&lt;FN ID&gt;.5ddd.com</code>。
+            例如 Docker 容器 ID 是 <code>examplecontainer1234</code>，FN ID 是 <code>example-fn-id</code>，
+            入口地址就是 <code>wss://examplecontainer1234-0.example-fn-id.5ddd.com</code>，填写后会自动保存生效。</p>
+          <p class="hint">路径保持默认 <code>/wisp/</code> 即可。</p>
+        </div>
+
+        <div class="card tutorialCard">
+          <p class="sectionTitle">第二步：填写登录页地址与设备令牌</p>
+          <p>打开「FN Connect 登录」→「登录页地址」，填入飞牛的默认登录地址（也就是 FN 设置的地址），例如
+            <code>https://5ddd.com/&lt;FN ID&gt;</code>，修改后会自动保存。</p>
+          <p>打开「FN Connect 登录」→「设备令牌」，可保留仓库内置的公开示例令牌 <code>fn-tunnel-demo-token</code>（对应 <code>linux/config/config.example.json</code> 的默认设备令牌）；若你的网关已改用私有令牌，则填入网关 <code>config.json</code> 中为客户端登记的令牌（对应 <code>authorization.devices[].token</code>），填好后会自动保存。</p>
+          <p class="hint">仓库三端默认使用公开示例令牌 <code>fn-tunnel-demo-token</code>；生产部署请为每台网关、每个设备生成独立随机令牌并同步填写。</p>
+          <p class="hint">所有页面修改后都会自动保存并生效，无需再点保存按钮。</p>
+        </div>
+
+        <div class="card tutorialCard">
+          <p class="sectionTitle">第三步：登录并自动获取网关地址</p>
+          <p>确认配置后，点击「FN Connect 登录」→「打开飞牛登录页」完成飞牛账号登录。登录成功后请勿关闭网页：客户端会自动打开飞牛 Docker、查找名为 <code>fn-tunnel-gateway</code> 的容器，通过「快捷访问」获取网关地址并自动保存到「网关连接」→「隧道入口」，随后访问入口站点保存 Cookie 并自动关闭登录窗口；客户端会自动连接网关并跳到「状态」页。</p>
+          <p>如果网关容器重建导致入口域名变化，<code>entryUrl</code> 会自动更新为新的地址，登录页地址保持不变。若登录后没有自动关闭，请在飞牛 Docker 中手动打开 <code>fn-tunnel-gateway</code> 的「快捷访问」入口；若仍找不到网关，请检查容器名是否被修改。</p>
+          <p>「状态」页的隧道网关连接状态会显示「已连接」即连接正常。若提示 403，请重新登录或核对登录状态与设备令牌。</p>
+        </div>
+
+        <div class="card tutorialCard">
+          <p class="sectionTitle">第四步：开启虚拟网卡与分流路由</p>
+          <p>打开「状态」，在「路由网段」中填写需要走隧道的网段（例如 <code>192.168.1.0/24</code>），修改后会自动保存；然后点击大号「虚拟网卡开关」。开关开启时会自动连接隧道网关并启动虚拟网卡，关闭时会自动断开网关并停止虚拟网卡，无需再单独点击连接按钮。</p>
+          <p class="hint">仅白名单网段进入虚拟网卡，其余流量不受影响。首次启动会弹出一次管理员权限确认（UAC）。如果检测到电脑与网关处于同一内网（或分流路由与本机网络重叠），会提示「已经在内网，不能启动隧道服务」并禁止启动。</p>
+        </div>
+      </section>
+
+      <section class="panel" id="panel-overview" hidden>
+        <h1>网关连接</h1>
+
+        <div class="card compact" style="margin-top:0;">
+          <div class="statusHead">
+            <span class="statusDot" id="stateDot"></span>
+            <div class="statusTitle" id="stateText">…</div>
+          </div>
+          <p class="errorText" id="stateError" style="display:none; margin:6px 0 0;"></p>
+          <div class="statusMeta">
+            <span>上行 <span data-stat="tx">0 B</span>（实时 <span data-rate="tx">0 B/s</span>）</span>
+            <span>下行 <span data-stat="rx">0 B</span>（实时 <span data-rate="rx">0 B/s</span>）</span>
+            <span>活动流 <span data-stat="streams">0</span></span>
+          </div>
+        </div>
+
+        <div class="card" id="failuresCard" style="display:none; border-color:#c62828;">
+          <div style="margin-bottom:8px; color:#c62828;">启动失败</div>
+          <dl id="failures"></dl>
+          <p class="hint">端口被占用或地址无效时会列在这里；其他已成功的组件仍在运行。</p>
+        </div>
+
+        <div class="card">
+          <p class="sectionTitle">隧道入口</p>
+          <div class="row">
+            <input id="entryInput" class="textInput" type="url" placeholder="ws://192.168.1.10:18081" spellcheck="false" aria-label="Linux 服务入口地址" />
+          </div>
+          <div class="hint" id="entryMsg">修改后自动保存并立即生效。</div>
+          <p class="hint">登录飞牛后会自动识别并填写网关入口；路径 <code id="path">/wisp/</code></p>
+        </div>
+      </section>
+
+      <section class="panel" id="panel-forward" hidden>
+        <h1>端口映射</h1>
+
+        <div class="card" style="margin-top:0;">
+          <p class="sectionTitle">SOCKS5 代理</p>
+          <div class="row">
+            <label class="row" style="gap:6px;"><input id="socksEnabled" type="checkbox" /> 启用</label>
+            <input id="socksInput" class="textInput" placeholder="127.0.0.1:1080" spellcheck="false" aria-label="SOCKS5 监听地址" />
+          </div>
+          <div class="hint" id="socksMsg">修改后自动保存并立即生效。</div>
+          <p class="hint">浏览器或应用把代理设为这个地址即可通过隧道访问内网。</p>
+        </div>
+
+        <div class="card">
+          <div class="row" style="justify-content: space-between; margin-bottom:8px;">
+            <p class="sectionTitle" style="margin:0;">端口转发</p>
+            <button id="fwdAdd" class="small" type="button">添加映射</button>
+          </div>
+          <div id="fwdRows"></div>
+          <div class="hint" id="fwdMsg">修改后自动保存并立即生效。</div>
+          <p class="hint">例：<code>127.0.0.1:13389 → 192.168.1.10:3389</code>。可以有多个，已保存的条目可直接修改或删除；监听地址仅限回环。</p>
+        </div>
+      </section>
+
+      <section class="panel" id="panel-status">
+        <h1>状态</h1>
+
+        <div class="card compact" style="margin-top:0;">
+          <p class="sectionTitle">隧道网关连接状态</p>
+          <div class="statusHead">
+            <span class="statusDot" id="statusStateDot"></span>
+            <div class="statusTitle" id="statusStateText">…</div>
+          </div>
+          <p class="errorText" id="statusStateError" style="display:none; margin:6px 0 0;"></p>
+          <div class="statusMeta">
+            <span>上行 <span data-stat="tx">0 B</span>（实时 <span data-rate="tx">0 B/s</span>）</span>
+            <span>下行 <span data-stat="rx">0 B</span>（实时 <span data-rate="rx">0 B/s</span>）</span>
+            <span>活动流 <span data-stat="streams">0</span></span>
+          </div>
+          <hr class="divider" />
+          <div class="loginRow">
+            <span class="sectionTitle" style="margin:0;">登录状态</span>
+            <span id="statusLoginPill" class="pill">—</span>
+            <button id="statusLoginSettings" class="small" type="button" style="margin-left:auto;">登录设置</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row" style="justify-content: space-between; margin-bottom:8px;">
+            <p class="sectionTitle" style="margin:0;">虚拟网卡服务</p>
+            <button id="tunUninstall" class="small" type="button">卸载</button>
+          </div>
+          <button id="tunToggle" class="tunToggle off" type="button" aria-pressed="false">
+            <span class="tunToggleLabel">虚拟网卡开关（同时控制隧道网关）</span>
+            <span class="tunToggleState" id="tunToggleState">关</span>
+            <span class="tunToggleHint" id="tunToggleHint">已关闭 · 点击开启（同时连接网关）</span>
+          </button>
+          <hr class="divider" />
+          <dl>
+            <dt>运行</dt><dd id="tunState">未配置</dd>
+            <dt>网卡</dt><dd id="tunName">—</dd>
+            <dt>已生效路由</dt><dd id="tunRoutes">—</dd>
+          </dl>
+
+          <hr class="divider" />
+
+          <p class="sectionTitle">路由网段（走隧道的内网）</p>
+          <div class="row">
+            <input id="routesInput" class="textInput" placeholder="192.168.1.0/24, 10.0.0.0/8" spellcheck="false" aria-label="TUN 路由网段" />
+          </div>
+          <div class="hint" id="routesMsg">修改后自动保存并立即生效。</div>
+          <p class="hint">只有这里列出的网段会被路由进虚拟网卡，其余流量仍走物理网卡。修改后如果虚拟网卡正在运行会立即重启生效。点击上方开关会自动连接隧道网关并启动虚拟网卡，关闭时自动断开网关并停止虚拟网卡；首次启动会弹出一次管理员确认（UAC）。如果检测到电脑与网关处于同一内网（或分流路由与本机网段重叠），会提示「已经在内网，不能启动隧道服务」并禁止启动。</p>
+        </div>
+      </section>
+
+      <section class="panel" id="panel-login" hidden>
+        <h1>FN Connect 登录</h1>
+
+        <div class="card" style="margin-top:0;">
+          <p class="sectionTitle">飞牛登录页地址</p>
+          <div class="row">
+            <input id="loginInput" class="textInput" type="url" placeholder="https://5ddd.com/..." spellcheck="false" aria-label="登录页地址" />
+          </div>
+          <p class="hint">填写飞牛 FN 设置的登录地址；修改后自动保存。</p>
+          <div class="hint" id="loginUrlMsg"></div>
+          <hr class="divider" />
+          <div class="loginRow">
+            <span class="sectionTitle" style="margin:0;">登录状态</span>
+            <span id="loginStatusPill" class="pill">—</span>
+          </div>
+          <p class="hint" id="loginStatusText">登录状态：尚未保存</p>
+          <p class="hint">登录成功后请勿关闭网页：客户端会自动打开飞牛 Docker 中的 <code>fn-tunnel-gateway</code> 容器（请勿修改容器名），通过「快捷访问」获取网关地址并自动保存到「网关连接」→「隧道入口」，访问入口站点保存登录 Cookie 后自动关闭网页。登录页地址保持不变。</p>
+          <div class="row">
+            <button id="login" class="primary" type="button">打开飞牛登录页</button>
+          </div>
+          <p class="hint" id="loginMsg"></p>
+        </div>
+
+        <div class="card">
+          <p class="sectionTitle">设备令牌</p>
+          <div class="row">
+            <input id="tokenInput" class="textInput" type="password" placeholder="粘贴网关登记的设备令牌" spellcheck="false" autocomplete="off" aria-label="设备令牌" />
+          </div>
+          <div class="hint" id="tokenMsg"></div>
+          <p class="hint">修改后自动保存并生效。设备令牌用 Windows DPAPI 加密保存，不会显示在页面或日志中。</p>
+        </div>
+      </section>
+    </main>
     </div>
   </div>
 
-  <div class="card" id="failuresCard" style="display:none; border-color:#c62828;">
-    <div style="margin-bottom:8px; color:#c62828;">启动失败</div>
-    <dl id="failures"></dl>
-    <p class="hint">端口被占用或地址无效时会列在这里；其他已成功的组件仍在运行。</p>
-  </div>
+  <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
 
-  <div class="card">
-    <dl>
-      <dt>入口</dt><dd id="entry">—</dd>
-      <dt>路径</dt><dd id="path">—</dd>
-      <dt>SOCKS5</dt><dd id="socks5">—</dd>
-      <dt>活动流</dt><dd id="streams">0</dd>
-      <dt>发送 / 接收</dt><dd id="stats">0 B / 0 B</dd>
-    </dl>
-  </div>
-
-  <div class="card">
-    <div style="margin-bottom:8px;">端口映射</div>
-    <dl id="forwards"><dt>—</dt><dd>无</dd></dl>
-    <p class="hint">例:<code>127.0.0.1:13389 → 192.168.1.10:3389</code>。仅监听回环地址。</p>
-  </div>
-
-  <div class="card">
-    <div class="row" style="justify-content: space-between; margin-bottom:8px;">
-      <div>虚拟网卡 (TUN)</div>
-      <div class="row">
-        <button id="tunStart" class="primary">启动</button>
-        <button id="tunStop">停止</button>
-      </div>
+  <dialog id="tunErrorDlg">
+    <div class="dlgBody">
+      <p class="dlgTitle" id="tunErrorTitle">虚拟网卡启动失败</p>
+      <p class="dlgHint" id="tunErrorHint"></p>
+      <div class="dlgDetail" id="tunErrorDetail"></div>
+      <div class="dlgLog" id="tunErrorLog" style="display:none;"></div>
     </div>
-    <dl>
-      <dt>状态</dt><dd id="tunState">未配置</dd>
-      <dt>网卡</dt><dd id="tunName">—</dd>
-      <dt>路由</dt><dd id="tunRoutes">—</dd>
-    </dl>
-    <p class="hint">需要管理员权限。只有白名单网段会被路由进虚拟网卡，其余流量仍走物理网卡。</p>
-  </div>
-
-  <div class="card">
-    <div style="margin-bottom:8px;">登录授权</div>
-    <dl>
-      <dt>登录桥</dt><dd id="loginState">—</dd>
-      <dt>许可来源</dt><dd id="loginOrigin">—</dd>
-      <dt>设备令牌</dt><dd id="loginToken">—</dd>
-    </dl>
-    <p class="hint">在内置浏览器 (WebView2) 中打开飞牛官方页面完成登录,再在隧道页面授权本机。设备令牌用 Windows DPAPI 加密保存,不会显示在页面或日志中。</p>
-    <button id="login">打开飞牛登录页</button>
-    <p class="hint" id="loginMsg"></p>
-  </div>
+    <div class="dlgActions">
+      <button id="tunErrorCopy">复制详情</button>
+      <button id="tunErrorClose" class="primary">关闭</button>
+    </div>
+  </dialog>
 
   <script>
     const $ = (id) => document.getElementById(id);
     function fmt(n) {
       n = Number(n) || 0;
-      const u = ['B','KB','MB','GB']; let i = 0;
-      while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
-      return n.toFixed(i ? 1 : 0) + ' ' + u[i];
+      if (n >= 1000000000) return (n / 1000000000).toFixed(2) + ' GB';
+      if (n >= 1000000) return (n / 1000000).toFixed(2) + ' MB';
+      if (n >= 1000) return (n / 1000).toFixed(1) + ' KB';
+      return String(n) + ' B';
     }
-    async function refresh() {
-      try {
-        const r = await fetch('/api/status'); const s = await r.json();
-        $('state').textContent = s.state; $('state').className = 'state ' + s.state;
-        $('entry').textContent = s.entryUrl; $('path').textContent = s.path;
-        $('socks5').textContent = s.socks5 || '已禁用';
-        $('streams').textContent = s.streams;
-        $('stats').textContent = fmt(s.stats.txBytes) + ' / ' + fmt(s.stats.rxBytes);
-        const f = $('forwards');
-        if (s.portForwards.length) {
-          f.innerHTML = s.portForwards.map(p => `<dt>${p.listen}</dt><dd>→ ${p.target}</dd>`).join('');
-        } else {
-          f.innerHTML = '<dt>—</dt><dd>无</dd>';
+    function fmtRate(n) {
+      n = Math.max(0, Number(n) || 0);
+      if (n >= 1000000000) return (n / 1000000000).toFixed(2) + ' GB/s';
+      if (n >= 1000000) return (n / 1000000).toFixed(2) + ' MB/s';
+      if (n >= 1000) return (n / 1000).toFixed(1) + ' KB/s';
+      return Math.round(n) + ' B/s';
+    }
+    const STATE_INFO = {
+      READY: { text: '已连接', tone: 'ok' },
+      CONNECTING: { text: '连接中', tone: 'warn' },
+      BACKOFF: { text: '重连中', tone: 'warn' },
+      AUTH_REQUIRED: { text: '需要授权', tone: 'err' },
+      DISCONNECTED: { text: '未连接', tone: '' },
+      ERROR: { text: '连接异常', tone: 'err' },
+    };
+    function stateInfo(state) {
+      return STATE_INFO[state] || { text: '未知状态', tone: '' };
+    }
+    function friendlyError(text, status) {
+      const raw = typeof text === 'string' ? text.trim() : '';
+      if (/[\u4e00-\u9fff]/.test(raw)) return raw;
+      const code = Number(status) || 0;
+      if (code === 400) return '请求参数不正确，请检查填写内容';
+      if (code === 403) return '请求被拒绝，请检查网关地址、登录状态或设备令牌';
+      if (code === 404) return '请求的接口或服务不存在，请检查配置';
+      if (code === 409) return '当前状态不允许执行该操作';
+      if (code === 413) return '提交内容过大，请精简后重试';
+      if (code === 415) return '请求格式不受支持，请更新客户端';
+      if (code === 429) return '请求过于频繁，请稍后重试';
+      if (code >= 500) return '客户端内部服务异常，请查看日志后重试';
+      if (/failed to fetch|networkerror|load failed/i.test(raw)) {
+        return '无法连接本地控制服务，请确认客户端正在运行后重试';
+      }
+      return code ? `请求失败（HTTP ${code}），请稍后重试` : '操作失败，请检查客户端状态后重试';
+    }
+    function setPill(el, text, tone) {
+      if (!el) return;
+      el.textContent = text;
+      el.className = 'pill' + (tone ? ' ' + tone : '');
+    }
+    function setMsg(id, text, isError = false) {
+      const el = $(id);
+      if (!el) return;
+      el.textContent = text || '';
+      el.className = isError ? 'errorText' : 'hint';
+    }
+    function loginView(l) {
+      if (!l) return {
+        topText: '登录 未知', topTone: '',
+        pillText: '—', pillTone: '',
+        statusText: '登录状态：尚未保存',
+      };
+      if (!l.enabled) return {
+        topText: '登录 已禁用', topTone: '',
+        pillText: '已禁用', pillTone: '',
+        statusText: '登录状态：登录桥已禁用',
+      };
+      if (!l.available) return {
+        topText: '登录 不可用', topTone: 'err',
+        pillText: '不可用', pillTone: 'err',
+        statusText: '登录状态：登录桥不可用',
+      };
+      if (l.running) return {
+        topText: '登录 登录窗口已打开', topTone: 'warn',
+        pillText: '登录中', pillTone: 'warn',
+        statusText: '登录状态：登录窗口已打开，完成后会自动发现并保存网关地址',
+      };
+      if (l.hasCookie) return {
+        topText: '登录 已登录', topTone: 'ok',
+        pillText: '已登录', pillTone: 'ok',
+        statusText: '登录状态：已保存，可用于隧道鉴权',
+      };
+      if (l.savedCookie) return {
+        topText: '登录 已保存', topTone: 'ok',
+        pillText: '已保存', pillTone: 'ok',
+        statusText: '登录状态：已保存，可用于隧道鉴权',
+      };
+      if (l.hasToken || l.savedToken) return {
+        topText: '登录 未登录', topTone: 'warn',
+        pillText: '未登录', pillTone: 'warn',
+        statusText: '登录状态：尚未保存',
+      };
+      return {
+        topText: '登录 未登录', topTone: 'err',
+        pillText: '未登录', pillTone: 'err',
+        statusText: '登录状态：尚未保存',
+      };
+    }
+
+    let activePanel = 'status';
+    function activatePanel(name) {
+      activePanel = name;
+      document.querySelectorAll('.navItem').forEach((b) => b.classList.toggle('active', b.dataset.panel === name));
+      document.querySelectorAll('.panel').forEach((p) => { p.hidden = p.id !== 'panel-' + name; });
+    }
+
+    let noticeTimer = null;
+    function showNotice(text, isError = false) {
+      const el = $('notice');
+      if (!el) return;
+      el.textContent = text || '';
+      el.className = 'notice' + (isError ? ' error' : '');
+      el.hidden = !text;
+      clearTimeout(noticeTimer);
+      if (text) noticeTimer = setTimeout(() => { el.hidden = true; }, 6000);
+    }
+
+    // 统一按钮绑定：异步任务执行期间禁用该按钮并显示加载动画，结束（成功或失败）后恢复，防止重复点击。
+    function onClick(btn, handler) {
+      if (!btn) return;
+      btn.addEventListener('click', async (ev) => {
+        if (btn.disabled || btn.getAttribute('aria-busy') === 'true') {
+          ev.preventDefault();
+          return;
         }
+        const ret = handler(ev);
+        if (ret && typeof ret.then === 'function') {
+          btn.disabled = true;
+          btn.setAttribute('aria-busy', 'true');
+          try {
+            await ret;
+          } finally {
+            btn.removeAttribute('aria-busy');
+            btn.disabled = false;
+          }
+        }
+      });
+    }
+
+    const sidebar = $('sidebar');
+    const menuToggle = $('menuToggle');
+    function syncMenuToggle() {
+      const expanded = sidebar.classList.contains('expanded');
+      const label = expanded ? '收起菜单' : '展开菜单';
+      menuToggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      menuToggle.setAttribute('aria-label', label);
+      menuToggle.title = label;
+    }
+    onClick(menuToggle, () => {
+      sidebar.classList.toggle('expanded');
+      syncMenuToggle();
+    });
+    syncMenuToggle();
+
+    document.querySelectorAll('.navItem').forEach((btn) => {
+      onClick(btn, () => activatePanel(btn.dataset.panel));
+    });
+
+    // 文本输入 400ms 防抖自动保存；同一字段串行提交，失败时保留未保存内容并显示错误。
+    const dirtyFields = new Set();
+    const busyFields = new Set();
+    const fieldRevs = new Map();
+    const fieldTimers = new Map();
+    const fieldChains = new Map();
+    function fieldBusy(field) {
+      return dirtyFields.has(field) || busyFields.has(field) || fieldTimers.has(field);
+    }
+    function scheduleField(field, saver, delay = 400) {
+      const rev = (fieldRevs.get(field) || 0) + 1;
+      fieldRevs.set(field, rev);
+      dirtyFields.add(field);
+      clearTimeout(fieldTimers.get(field));
+      fieldTimers.set(field, setTimeout(() => {
+        fieldTimers.delete(field);
+        runFieldSave(field, rev, saver);
+      }, delay));
+    }
+    function flushField(field, saver) {
+      if (!fieldTimers.has(field)) return;
+      clearTimeout(fieldTimers.get(field));
+      fieldTimers.delete(field);
+      runFieldSave(field, fieldRevs.get(field) || 0, saver);
+    }
+    function runFieldSave(field, rev, saver) {
+      const prev = fieldChains.get(field) || Promise.resolve();
+      const task = prev.catch(() => {}).then(async () => {
+        busyFields.add(field);
+        try {
+          const ok = await saver();
+          if (ok !== false && (fieldRevs.get(field) || 0) === rev) dirtyFields.delete(field);
+          return ok;
+        } finally {
+          if (fieldChains.get(field) === task) {
+            busyFields.delete(field);
+            fieldChains.delete(field);
+          }
+        }
+      });
+      fieldChains.set(field, task);
+      task.catch(() => {}).finally(() => { refresh(); });
+      return task;
+    }
+    function bindAutoField(el, field, saver) {
+      if (!el) return;
+      el.addEventListener('input', () => scheduleField(field, saver));
+      el.addEventListener('blur', () => flushField(field, saver));
+      el.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          flushField(field, saver);
+        }
+      });
+    }
+
+    async function sendSettings(payload) {
+      try {
+        const r = await fetch('/api/settings', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const body = await r.json().catch(() => ({}));
+        return { ok: r.ok, status: r.status, body };
+      } catch (err) {
+        return {
+          ok: false,
+          status: 0,
+          body: { error: '无法连接本地控制服务，请确认客户端正在运行后重试' },
+        };
+      }
+    }
+    function settingsWarnings(b) {
+      const warnings = [];
+      if (Array.isArray(b.forwardFailures) && b.forwardFailures.length) {
+        warnings.push('监听失败：' + b.forwardFailures
+          .map((f) => (f.component || '本地服务') + '：' + friendlyError(f.error))
+          .join('；'));
+      }
+      if (b.tun && b.tun.error) warnings.push('虚拟网卡：' + friendlyError(b.tun.error));
+      return warnings;
+    }
+    async function saveSetting(payload, msgId, successText) {
+      const res = await sendSettings(payload);
+      if (!res.ok) {
+        setMsg(msgId, friendlyError(res.body.error, res.status), true);
+        return false;
+      }
+      const b = res.body || {};
+      const text = typeof successText === 'function' ? successText(b) : successText;
+      const warnings = settingsWarnings(b);
+      if (warnings.length) {
+        setMsg(msgId, text + '；' + warnings.join('；'), true);
+      } else {
+        setMsg(msgId, text, false);
+      }
+      return true;
+    }
+
+    const saveEntry = () => saveSetting(
+      { entryUrl: $('entryInput').value.trim() },
+      'entryMsg',
+      (b) => '已自动保存并生效' + (b.saved ? '' : '（仅本次运行）') + '，正在按新地址重连…',
+    );
+    const saveSocks = () => saveSetting(
+      { socks5: { enabled: $('socksEnabled').checked, listen: $('socksInput').value.trim() } },
+      'socksMsg',
+      (b) => '已自动保存并生效' + (b.saved ? '' : '（仅本次运行）'),
+    );
+    const saveRoutes = () => saveSetting(
+      { tunRoutes: $('routesInput').value.split(/[,\s]+/).filter(Boolean) },
+      'routesMsg',
+      (b) => '已自动保存并生效' + (b.saved ? '' : '（仅本次运行）'),
+    );
+    const saveToken = () => saveSetting(
+      { deviceToken: $('tokenInput').value.trim() },
+      'tokenMsg',
+      (b) => b.tokenSaved ? '已加密保存并生效，正在重连…' : '已应用并生效，正在重连…',
+    );
+    const saveLoginUrl = () => saveSetting(
+      { loginUrl: $('loginInput').value.trim() },
+      'loginUrlMsg',
+      (b) => '已自动保存并生效' + (b.saved ? '' : '（仅本次运行）'),
+    );
+
+    let lastForwardPayload = null;
+    function forwardRowsPayload() {
+      return [...$('fwdRows').querySelectorAll('.fwdRow')].map((row) => {
+        const [listen, target] = row.querySelectorAll('input');
+        return { listen: listen.value.trim(), target: target.value.trim() };
+      });
+    }
+    async function saveForwards() {
+      const rows = forwardRowsPayload();
+      const complete = rows.filter((f) => f.listen && f.target);
+      const incomplete = rows.filter((f) => !f.listen || !f.target);
+      const payloadJson = JSON.stringify(complete);
+      if (incomplete.length && payloadJson === lastForwardPayload) {
+        setMsg('fwdMsg', '请填写完整的监听地址和目标地址。', false);
+        return true;
+      }
+      const res = await sendSettings({ portForwards: complete });
+      if (!res.ok) {
+        setMsg('fwdMsg', friendlyError(res.body.error, res.status), true);
+        return false;
+      }
+      lastForwardPayload = payloadJson;
+      const b = res.body || {};
+      const warnings = settingsWarnings(b);
+      if (warnings.length) {
+        setMsg('fwdMsg', '已自动保存并生效；' + warnings.join('；'), true);
+      } else {
+        setMsg('fwdMsg', '已自动保存并生效' + (b.saved ? '' : '（仅本次运行）'), false);
+      }
+      return true;
+    }
+    function endpointRow(f = { listen: '', target: '' }) {
+      const row = document.createElement('div');
+      row.className = 'row fwdRow';
+      row.style.marginBottom = '8px';
+      const mk = (value, placeholder, label) => {
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'textInput';
+        input.style.minWidth = '150px';
+        input.value = value || '';
+        input.placeholder = placeholder;
+        input.setAttribute('aria-label', label);
+        input.spellcheck = false;
+        input.addEventListener('input', () => scheduleField('fwd', saveForwards));
+        input.addEventListener('blur', () => flushField('fwd', saveForwards));
+        input.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            flushField('fwd', saveForwards);
+          }
+        });
+        return input;
+      };
+      const listen = mk(f.listen, '127.0.0.1:13389', '监听地址');
+      const arrow = document.createElement('span');
+      arrow.textContent = '→';
+      const target = mk(f.target, '192.168.1.10:3389', '目标地址');
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'small';
+      del.textContent = '删除';
+      onClick(del, () => {
+        row.remove();
+        scheduleField('fwd', saveForwards, 0);
+      });
+      row.append(listen, arrow, target, del);
+      return row;
+    }
+    function renderForwards(portForwards) {
+      $('fwdRows').replaceChildren(...(portForwards || []).map(endpointRow));
+    }
+
+    let fwdRendered = false;
+    let lastLoginSeq = null;
+    let lastLoginBlockedSeq = 0;
+    let lastStatsSample = null;
+    let lastRates = { tx: 0, rx: 0 };
+    let tutorialSeenInitialized = false;
+    let autoConnectPending = false;
+    let tunBusy = false;
+    let tunBusyHint = '';
+
+    function failureNodes(failures) {
+      const nodes = [];
+      for (const f of failures) {
+        const dt = document.createElement('dt');
+        dt.textContent = f.component || '';
+        const dd = document.createElement('dd');
+        dd.textContent = f.error || '';
+        nodes.push(dt, dd);
+      }
+      return nodes;
+    }
+
+    // 轮询请求只允许一个在途：上一次 /api/status 还没返回时，定时器或其他调用
+    // 只记下“待刷新”，等当前请求结束后再补一次，避免慢响应堆叠并发请求。
+    let refreshRunning = false;
+    let refreshQueued = false;
+    async function refresh() {
+      if (refreshRunning) {
+        refreshQueued = true;
+        return;
+      }
+      refreshRunning = true;
+      try {
+        await refreshState();
+      } finally {
+        refreshRunning = false;
+        if (refreshQueued) {
+          refreshQueued = false;
+          refresh();
+        }
+      }
+    }
+
+    async function refreshState() {
+      try {
+        const r = await fetch('/api/status');
+        if (!r.ok) return;
+        const s = await r.json();
+        const info = stateInfo(s.state);
+        $('stateText').textContent = info.text;
+        $('stateDot').className = 'statusDot' + (info.tone ? ' ' + info.tone : '');
+        $('statusStateText').textContent = info.text;
+        $('statusStateDot').className = 'statusDot' + (info.tone ? ' ' + info.tone : '');
+        const errText = (s.lastError && s.state !== 'READY') ? friendlyError(s.lastError) : '';
+        for (const id of ['stateError', 'statusStateError']) {
+          const el = $(id);
+          el.textContent = errText;
+          el.style.display = errText ? 'block' : 'none';
+        }
+        const now = Date.now();
+        const txBytes = Number(s.stats && s.stats.txBytes) || 0;
+        const rxBytes = Number(s.stats && s.stats.rxBytes) || 0;
+        let txRate = 0;
+        let rxRate = 0;
+        if (s.state !== 'READY' || !lastStatsSample) {
+          lastStatsSample = { txBytes, rxBytes, at: now };
+        } else {
+          const dt = (now - lastStatsSample.at) / 1000;
+          if (dt >= 0.2) {
+            const txDelta = txBytes - lastStatsSample.txBytes;
+            const rxDelta = rxBytes - lastStatsSample.rxBytes;
+            if (txDelta >= 0) txRate = txDelta / dt;
+            if (rxDelta >= 0) rxRate = rxDelta / dt;
+            lastStatsSample = { txBytes, rxBytes, at: now };
+          } else {
+            txRate = lastRates.tx;
+            rxRate = lastRates.rx;
+          }
+        }
+        lastRates = { tx: txRate, rx: rxRate };
+        const tx = fmt(txBytes);
+        const rx = fmt(rxBytes);
+        document.querySelectorAll('[data-stat="streams"]').forEach((el) => { el.textContent = String(s.streams); });
+        document.querySelectorAll('[data-stat="tx"]').forEach((el) => { el.textContent = tx; });
+        document.querySelectorAll('[data-stat="rx"]').forEach((el) => { el.textContent = rx; });
+        document.querySelectorAll('[data-rate="tx"]').forEach((el) => { el.textContent = fmtRate(txRate); });
+        document.querySelectorAll('[data-rate="rx"]').forEach((el) => { el.textContent = fmtRate(rxRate); });
+        const l = s.login;
+        const lv = loginView(l);
+        setPill($('statusLoginPill'), lv.pillText, lv.pillTone);
+        setPill($('loginStatusPill'), lv.pillText, lv.pillTone);
+        $('loginStatusText').textContent = lv.statusText;
+        if (l && l.lanBlocked && Number(l.blockedSeq) > lastLoginBlockedSeq) {
+          lastLoginBlockedSeq = Number(l.blockedSeq) || 0;
+          const blockedMsg = l.lastError
+            ? friendlyError(l.lastError)
+            : '已经在内网，不能启动隧道服务；当前设备与网关处于同一内网，不能登录飞牛账号';
+          activatePanel('login');
+          setMsg('loginMsg', blockedMsg, true);
+          showNotice(blockedMsg, true);
+        }
+        if (l && l.lastError && !l.hasCookie && !l.running && !$('loginMsg').textContent) {
+          setMsg('loginMsg', friendlyError(l.lastError), true);
+        }
+        if (!tutorialSeenInitialized) {
+          tutorialSeenInitialized = true;
+          if (s.ui && s.ui.tutorialSeen === false) {
+            activatePanel('tutorial');
+            fetch('/api/tutorial/seen', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: '{}',
+            }).catch(() => {});
+          }
+        }
+
+        if (!fieldBusy('entry') && document.activeElement !== $('entryInput')) {
+          $('entryInput').value = s.entryUrl || '';
+        }
+        if (!fieldBusy('token') && document.activeElement !== $('tokenInput')) {
+          $('tokenInput').value = s.deviceToken || '';
+        }
+        $('path').textContent = s.path;
         const fails = s.failures || [];
         $('failuresCard').style.display = fails.length ? 'block' : 'none';
-        $('failures').innerHTML = fails.map(f => `<dt>${f.component}</dt><dd>${f.error}</dd>`).join('');
+        $('failures').replaceChildren(...failureNodes(fails));
+
         const t = s.tun;
-        $('tunState').textContent = t
-          ? (t.running ? `运行中 (pid ${t.pid})` : (t.lastError ? `未运行: ${t.lastError}` : '未运行'))
-          : '未配置';
+        const toggle = $('tunToggle');
+        toggle.className = 'tunToggle ' + (!t ? 'off' : t.running ? 'on' : t.lastError ? 'err' : 'off');
+        toggle.setAttribute('aria-pressed', t && t.running ? 'true' : 'false');
+        if (tunBusy) {
+          $('tunToggleState').textContent = '…';
+          $('tunToggleHint').textContent = tunBusyHint;
+          $('tunState').textContent = tunBusyHint;
+        } else {
+          $('tunToggleState').textContent = !t ? '未配置' : t.running ? '开' : t.lastError ? '异常' : '关';
+          $('tunToggleHint').textContent = !t ? '虚拟网卡未配置'
+            : t.running ? '运行中 · 点击关闭（同时断开网关）'
+              : t.lastError ? '异常 · 点击重试（同时连接网关）'
+                : '已关闭 · 点击开启（同时连接网关）';
+          $('tunState').textContent = t
+            ? (t.running ? `运行中 (pid ${t.pid})` : (t.lastError ? `未运行：${friendlyError(t.lastError)}` : '未运行'))
+            : '未配置';
+        }
         $('tunName').textContent = t ? t.name : '—';
-        $('tunRoutes').textContent = t && t.routes.length ? t.routes.join(', ') : '无';
-        const l = s.login;
+        $('tunRoutes').textContent = t && t.routes && t.routes.length ? t.routes.join(', ') : '无';
+
+        if (!fieldBusy('socks')) {
+          const socksListen = s.socks5 || s.socks5Listen;
+          if (document.activeElement !== $('socksInput') && socksListen) $('socksInput').value = socksListen;
+          if (document.activeElement !== $('socksEnabled')) $('socksEnabled').checked = Boolean(s.socks5);
+        }
+        if (!fwdRendered && !fieldBusy('fwd')) {
+          const rows = (s.portForwards || []).map((f) => ({ listen: f.listen || '', target: f.target || '' }));
+          lastForwardPayload = JSON.stringify(rows);
+          renderForwards(rows);
+          fwdRendered = true;
+        }
+        if (!fieldBusy('routes') && document.activeElement !== $('routesInput')) {
+          $('routesInput').value = (s.tunRoutes || []).join(', ');
+        }
+        if (l && !fieldBusy('loginUrl') && document.activeElement !== $('loginInput') && l.url != null) {
+          $('loginInput').value = l.url;
+        }
+
         if (l) {
-          $('loginState').textContent = !l.enabled ? '已禁用'
-            : !l.available ? '不可用:未找到 WebView2 helper'
-            : l.running ? '登录窗口已打开' : (l.lastError ? '失败: ' + l.lastError : (l.lastResult === 'token_delivered' ? '已获得令牌' : '就绪'));
-          $('loginOrigin').textContent = l.approvedOrigin || '未配置';
-          $('loginToken').textContent = l.hasToken ? (l.savedToken ? '已配置 (已加密保存)' : '已配置 (仅本次运行)') : '未配置';
+          const seq = Number(l.completionSeq) || 0;
+          if (lastLoginSeq === null) {
+            lastLoginSeq = seq;
+          } else if (seq > lastLoginSeq && !autoConnectPending) {
+            lastLoginSeq = seq;
+            autoConnectPending = true;
+            (async () => {
+              try {
+                const r = await fetch('/api/connect', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: '{}',
+                });
+                const b = await r.json().catch(() => ({}));
+                activatePanel('status');
+                if (!r.ok) {
+                  const msg = friendlyError(b.error, r.status);
+                  setMsg('loginMsg', msg, true);
+                  showNotice(msg, true);
+                } else {
+                  const okText = l.lastResult === 'gateway_discovered'
+                    ? '已自动发现并保存网关地址，正在连接网关…'
+                    : '登录完成，正在连接网关…';
+                  setMsg('loginMsg', okText, false);
+                  if (l.lastResult === 'gateway_discovered') showNotice('已自动发现并保存网关地址', false);
+                }
+                await refresh();
+              } catch (err) {
+                const msg = '登录完成，但自动连接失败，请检查本地控制服务后重试';
+                setMsg('loginMsg', msg, true);
+                showNotice(msg, true);
+              } finally {
+                autoConnectPending = false;
+              }
+            })();
+          }
         }
       } catch (e) {}
     }
-    const post = (p) => fetch(p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then(refresh);
-    $('connect').onclick = () => post('/api/connect');
-    $('disconnect').onclick = () => post('/api/disconnect');
-    $('tunStart').onclick = () => post('/api/tun/start');
-    $('tunStop').onclick = () => post('/api/tun/stop');
-    $('login').onclick = async () => {
-      $('loginMsg').textContent = '';
-      const r = await fetch('/api/login/open', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
-      if (!r.ok) {
-        const b = await r.json().catch(() => ({}));
-        $('loginMsg').textContent = b.error || ('HTTP ' + r.status);
+
+    function showTunError(b) {
+      const title = b.title || '虚拟网卡启动失败';
+      const hint = b.hint || '';
+      const detail = b.error ? friendlyError(b.error) : '虚拟网卡启动失败，请查看日志或重试。';
+      $('tunErrorTitle').textContent = title;
+      $('tunErrorHint').textContent = hint;
+      $('tunErrorDetail').textContent = detail;
+      const log = b.log || '';
+      $('tunErrorLog').style.display = log ? 'block' : 'none';
+      $('tunErrorLog').textContent = log;
+      $('tunErrorDlg').showModal();
+    }
+    onClick($('tunErrorClose'), () => $('tunErrorDlg').close());
+    onClick($('tunErrorCopy'), async () => {
+      const text = [$('tunErrorTitle').textContent, $('tunErrorHint').textContent,
+        $('tunErrorDetail').textContent, $('tunErrorLog').textContent].filter(Boolean).join('\n');
+      const btn = $('tunErrorCopy');
+      const original = btn.textContent;
+      try {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = '已复制';
+      } catch {
+        btn.textContent = '复制失败，请手动选择';
+      }
+      setTimeout(() => { btn.textContent = original; }, 1500);
+    });
+
+    onClick($('statusLoginSettings'), () => activatePanel('login'));
+
+    bindAutoField($('entryInput'), 'entry', saveEntry);
+    bindAutoField($('socksInput'), 'socks', saveSocks);
+    $('socksEnabled').addEventListener('change', () => scheduleField('socks', saveSocks, 0));
+    bindAutoField($('routesInput'), 'routes', saveRoutes);
+    bindAutoField($('tokenInput'), 'token', saveToken);
+    bindAutoField($('loginInput'), 'loginUrl', saveLoginUrl);
+
+    onClick($('fwdAdd'), () => {
+      const row = endpointRow();
+      $('fwdRows').append(row);
+      const first = row.querySelector('input');
+      if (first) first.focus();
+      setMsg('fwdMsg', '填写完整后自动保存。', false);
+    });
+    onClick($('tunToggle'), async () => {
+      const wasOn = $('tunToggle').getAttribute('aria-pressed') === 'true';
+      tunBusy = true;
+      tunBusyHint = wasOn
+        ? '正在断开隧道网关并关闭虚拟网卡…'
+        : '正在连接隧道网关并开启虚拟网卡…（首次会弹出 UAC 确认）';
+      $('tunToggleState').textContent = wasOn ? '正在关闭…' : '正在连接…';
+      $('tunToggleHint').textContent = tunBusyHint;
+      $('tunState').textContent = tunBusyHint;
+      try {
+        const r = await fetch(wasOn ? '/api/tun/stop' : '/api/tun/start', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: '{}',
+        });
+        if (!r.ok) {
+          const b = await r.json().catch(() => ({}));
+          if (b.lanBlocked) {
+            const msg = b.error || b.title || '已经在内网，不能启动隧道服务';
+            showNotice(msg, true);
+          } else {
+            showTunError(b);
+          }
+        }
+      } catch (err) {
+        showTunError({ title: '虚拟网卡启动失败', error: '无法连接本地控制服务，请确认客户端正在运行后重试' });
+      } finally {
+        tunBusy = false;
+      }
+      await refresh();
+    });
+    onClick($('tunUninstall'), async () => {
+      if (!window.confirm('确定要卸载虚拟网卡？将停止并删除 FNTunnelTun 服务、回收 Wintun 网卡及其路由，并删除本地 TUN token 文件。此操作需要管理员权限（UAC）。')) return;
+      $('tunState').textContent = '正在卸载并请求管理员权限…';
+      try {
+        const r = await fetch('/api/tun/uninstall', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+        if (!r.ok) {
+          const b = await r.json().catch(() => ({}));
+          $('tunState').textContent = '卸载失败';
+          showTunError(b);
+          return;
+        }
+        $('tunState').textContent = '已卸载';
+      } catch (err) {
+        $('tunState').textContent = '卸载失败';
+        showTunError({ title: '虚拟网卡卸载失败', error: '无法连接本地控制服务，请确认客户端正在运行后重试' });
       }
       refresh();
-    };
+    });
+    onClick($('login'), async () => {
+      setMsg('loginMsg', '');
+      try {
+        const r = await fetch('/api/login/open', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+        if (!r.ok) {
+          const b = await r.json().catch(() => ({}));
+          if (b.lanBlocked) {
+            const msg = b.error
+              ? friendlyError(b.error, r.status)
+              : '已经在内网，不能启动隧道服务；当前设备与网关处于同一内网，不能登录飞牛账号';
+            showNotice(msg, true);
+            setMsg('loginMsg', msg, true);
+          } else {
+            setMsg('loginMsg', friendlyError(b.error, r.status), true);
+          }
+        } else {
+          setMsg('loginMsg', '已打开登录窗口，请完成登录（请勿关闭网页）。', false);
+        }
+      } catch (err) {
+        setMsg('loginMsg', '无法连接本地控制服务，请确认客户端正在运行后重试', true);
+      }
+      await refresh();
+    });
+
     refresh();
     setInterval(refresh, 1500);
   </script>

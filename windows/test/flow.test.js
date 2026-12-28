@@ -78,6 +78,27 @@ test('an oversized datagram is dropped without breaking the stream', () => {
   assert.equal(client.sent.length, 1);
 });
 
+test('queued datagrams are capped at the stream queue limit and dropped while full', () => {
+  const { client, stream } = makeStream({ streamQueueBytes: 65536, maxUdpDatagramBytes: 1024 });
+  assert.equal(stream.queueLimit, 65536);
+  for (let i = 0; i < 200; i++) stream.writeDatagram(Buffer.alloc(1000, i & 0xff));
+  assert.equal(client.sent.length, 0, 'no credit means nothing leaves yet');
+  assert.equal(stream.queue.length, 65, 'only datagrams that fit in the queue are kept');
+  assert.equal(stream.queuedBytes, 65000);
+  assert.ok(stream.queuedBytes <= stream.queueLimit);
+
+  stream._onCredit(40000); // 25000 queued, below the low watermark
+  assert.equal(client.sent.length, 40, 'partial credit drains only whole datagrams that fit');
+  assert.equal(stream.queuedBytes, 25000);
+  assert.equal(stream.writeDatagram(Buffer.alloc(1000)), true, 'room is available again');
+  assert.equal(stream.queuedBytes, 26000);
+
+  stream._onCredit(1000000);
+  assert.equal(stream.queuedBytes, 0);
+  assert.equal(client.sent.length, 66);
+  assert.ok(client.sent.every((m) => m.typeCode === protocol.TYPES.DATA && m.bytes.length === 1000));
+});
+
 test('drain fires once the queue drops to the low watermark', () => {
   const { stream } = makeStream({ streamQueueBytes: 131072 });
   let drains = 0;
@@ -97,4 +118,14 @@ test('a closed stream stops sending queued data', () => {
   stream._onCredit(70000);
   assert.equal(client.sent.length, before);
   assert.equal(stream.queuedBytes, 0);
+});
+
+test('FIN is sent only after queued DATA has drained under credit', () => {
+  const { client, stream } = makeStream({ streamQueueBytes: 131072 });
+  stream.write(Buffer.from('abc'));
+  stream.end();
+  assert.equal(client.sent.length, 0, 'FIN must not jump ahead of DATA waiting for credit');
+  stream._onCredit(3);
+  assert.deepEqual(client.sent.map((m) => m.typeCode), [protocol.TYPES.DATA, protocol.TYPES.FIN]);
+  assert.equal(client.sent[0].bytes.toString(), 'abc');
 });

@@ -1,1 +1,32 @@
 ﻿fnconnect-tunnel/
+
+# Local private configuration, credentials and debugging artifacts
+.claude/
+.playwright-mcp/
+windows/tmp/
+fn-linux.tgz
+fn-login.png
+linux/config/config.json
+**/config.json
+.env
+*.env
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+**/local.properties
+**/key.properties
+
+# Build outputs and dependencies
+node_modules/
+build/
+.dart_tool/
+.gradle/
+dist/
+out/
+*.apk
+*.aab
+*.tgz
+*.zip

@@ -3,5 +3,4 @@ npm-debug.log
 .git
 .gitignore
 test
-config/config.json
 README.md

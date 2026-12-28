@@ -1,5 +1,6 @@
 {
   "entryUrl": "wss://your-fnconnect-app.example.com",
+  "deviceToken": "fn-tunnel-demo-token",
   "path": "/wisp/",
   "insecure": false,
   "socks5": { "enabled": true, "listen": "127.0.0.1:1080" },
@@ -10,7 +11,7 @@
     "enabled": false,
     "name": "FNTunnel",
     "mtu": 1500,
-    "ipv4": "198.18.0.1",
+    "ipv4": "198.51.100.1",
     "ipv6": "fc00::1",
     "routes": ["192.168.1.0/24"]
   },

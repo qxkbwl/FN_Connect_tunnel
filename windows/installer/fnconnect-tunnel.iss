@@ -42,7 +42,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "autostart"; Description: "Start with Windows"; GroupDescription: "Other:"; Flags: unchecked
 
 [Files]
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "TunHost.exe"; Flags: recursesubdirs createallsubdirs ignoreversion
+; The TUN host runs as a service, so its image is locked while it runs. Let
+; Setup register a restart replace instead of failing on the in-use file.
+Source: "{#SourceDir}\bin\TunHost.exe"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace
 Source: "{#SourceDir}\config.example.json"; DestDir: "{app}"; DestName: "config.json"; Flags: onlyifdoesntexist uninsneveruninstall
 
 [Icons]
@@ -64,6 +67,25 @@ begin
     (RegQueryStringValue(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0')) or
     (RegQueryStringValue(HKLM, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0')) or
     (RegQueryStringValue(HKCU, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0'));
+end;
+
+// The TUN host runs as a service, so its image is locked while it runs and a
+// plain overwrite would fail (or only take effect after a reboot). Windows does
+// allow renaming a running image, so move it aside right before Setup copies
+// the new file. The service keeps running the old image until the app restarts
+// it, and the client refuses to use a host whose version is stale.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  OldFile, BackupFile: String;
+  ResultCode: Integer;
+begin
+  if CurStep <> ssInstall then Exit;
+  OldFile := ExpandConstant('{app}\bin\TunHost.exe');
+  if not FileExists(OldFile) then Exit;
+  BackupFile := OldFile + '.old';
+  if FileExists(BackupFile) then DeleteFile(BackupFile);
+  Exec('cmd.exe', '/c move /Y "' + OldFile + '" "' + BackupFile + '"',
+       '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
 procedure InitializeWizard();

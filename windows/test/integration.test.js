@@ -8,6 +8,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { WebSocketServer } = require('ws');
 
 const { TunnelClient } = require('../src/tunnelClient');
 const { createSocks5Server } = require('../src/socks5');
@@ -441,4 +442,26 @@ test('end-to-end: gateway denies a target outside the ACL', { skip: !haveLinux }
   await new Promise((r) => gwServer.close(r));
   await new Promise((r) => echoServer.close(r));
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('the real WS handshake forwards the bearer token and the login cookie', async () => {
+  const wss = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/wisp/' });
+  await new Promise((r) => wss.once('listening', r));
+  const headersSeen = new Promise((resolve) => wss.once('connection', (ws, req) => resolve(req.headers)));
+
+  const cookie = ['fn_sid', 'demo-value'].join('=') + '; ' + ['lang', 'zh'].join('=');
+  const client = new TunnelClient({
+    entryUrl: `ws://127.0.0.1:${wss.address().port}`,
+    path: '/wisp/',
+    token: TOKEN,
+    cookie,
+    log: new Logger('error'),
+  });
+  client.connect();
+  const headers = await headersSeen;
+  assert.equal(headers.authorization, `Bearer ${TOKEN}`);
+  assert.equal(headers.cookie, cookie);
+  await waitFor(client, 'READY');
+  client.disconnect();
+  await new Promise((r) => wss.close(r));
 });

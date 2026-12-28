@@ -38,6 +38,8 @@ $required = @(
     'src\main.js',
     'src\loginBridge.js',
     'public\index.html',
+    'bin\FNTunnel.exe',
+    'bin\TunHost.exe',
     'bin\WebViewLogin.exe',
     'bin\WebView2Loader.dll',
     'bin\Microsoft.Web.WebView2.Core.dll',

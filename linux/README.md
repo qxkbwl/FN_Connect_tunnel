@@ -25,7 +25,8 @@ linux/
     config.js     config loading and defaults
     logger.js     structured JSON logging
   web/index.html  static landing page (no internal topology)
-  config/config.example.json
+  config/config.example.json  tracked template; copy to config.json locally
+  config/config.json          private runtime config (gitignored, not in image)
   test/            node:test unit tests
   Dockerfile
   compose.yaml
@@ -33,13 +34,21 @@ linux/
 
 ## Configure
 
-Copy the example and edit it:
+The public repository does not include a usable `config/config.json`: that
+file contains private device tokens and is gitignored. Start from the tracked
+template and create one unique token per client device:
 
 ```sh
 cp config/config.example.json config/config.json
+node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 ```
 
-`config/config.json` is git-ignored. Key fields:
+Edit `config/config.json` to replace both placeholder tokens, set distinct
+`device_id` values for Windows and Android, and narrow `allowed_targets` to the
+LAN ranges and ports you actually need. Do not reuse example placeholders or a
+shared public token in production.
+
+Key fields:
 
 | Field | Meaning |
 | --- | --- |
@@ -84,7 +93,7 @@ For a local smoke test you can allow loopback explicitly:
 ```sh
 cd linux
 npm install
-node src/server.js --config config/config.example.json
+node src/server.js --config config/config.json
 ```
 
 Endpoints:
@@ -106,13 +115,15 @@ npm test        # node --test
 
 ```sh
 cd linux
-docker build -t fn-tunnel-gateway:0.1.0 .
-NAS_LAN_IP=192.168.1.10 docker compose up -d
+cp config/config.example.json config/config.json
+# Edit config/config.json first, then use your NAS LAN IP:
+NAS_LAN_IP=192.168.1.10 docker compose up -d --build
 ```
 
 `compose.yaml` runs the container read-only with a tmpfs `/tmp`, `cap_drop: ALL`
-and `no-new-privileges`. Mount your real `config/config.json` via `./config`.
-No privileged mode, Docker socket or host networking is used.
+and `no-new-privileges`. The host's `./config/config.json` is mounted read-only
+into `/app/config`; the image contains only `config.example.json` and never a
+real token. No privileged mode, Docker socket or host networking is used.
 
 ## Notes and limits
 
@@ -124,8 +135,15 @@ No privileged mode, Docker socket or host networking is used.
   per target. Replies are accepted only from a source the client sent to, so
   the gateway never becomes an open relay. An unknown transport gets
   `TRANSPORT_UNSUPPORTED`.
-- `CREDIT` is advisory: outbound flow control is enforced by per-stream and
-  per-device byte queues that pause the upstream socket, plus WebSocket send
-  callbacks.
+- `CREDIT` is a per-stream byte window in both directions (initial window
+  `limits.stream_queue_bytes`; the gateway grants client→gateway credit on
+  stream start, and the client returns credit only after its local consumer
+  accepts the bytes). DATA beyond the window is held, not sent; UDP datagrams
+  are never split. Control frames and other streams are not blocked when one
+  stream is paused. Sending side queues are bounded per stream and per device.
+- Heartbeat pings every `heartbeat_interval_sec`; one missed pong round is
+  tolerated, and a second consecutive missing pong terminates the socket.
+- A client `CLOSE` with `streamId = requestId` cancels a pending `OPEN`
+  (gateway aborts dialing and releases the pending slot, e.g. `open_timeout`).
 - Each WebSocket connection is independent. Reconnecting does not resume an
   earlier stream.

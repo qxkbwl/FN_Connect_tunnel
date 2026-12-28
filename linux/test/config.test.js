@@ -17,6 +17,45 @@ test('the example config loads with safe defaults', () => {
   assert.equal(config.logging.level, 'info');
 });
 
+test('device and policy fields are loaded from an explicit config', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-tunnel-config-'));
+  const file = path.join(dir, 'config.json');
+  try {
+    fs.writeFileSync(file, JSON.stringify({
+      listen: '0.0.0.0:18081',
+      path: '/wisp/',
+      authorization: {
+        required: true,
+        devices: [{ device_id: 'dev-test-01', token: 'test-device-token' }],
+      },
+      policy: {
+        allowed_targets: [
+          { cidr: '10.0.0.0/8', tcp_ports: 'all', udp_ports: 'all' },
+          { cidr: '172.16.0.0/12', tcp_ports: 'all', udp_ports: 'all' },
+          { cidr: '192.168.0.0/16', tcp_ports: 'all', udp_ports: 'all' },
+        ],
+        allow_unsafe_targets: false,
+      },
+    }));
+
+    const config = loadConfig(file);
+    assert.deepEqual(config.listen, { host: '0.0.0.0', port: 18081 });
+    assert.equal(config.path, '/wisp/');
+    assert.equal(config.authorization.required, true);
+    assert.deepEqual(config.authorization.devices, [
+      { deviceId: 'dev-test-01', token: 'test-device-token' },
+    ]);
+    assert.equal(config.policy.allow_unsafe_targets, false);
+    assert.deepEqual(config.policy.allowed_targets, [
+      { cidr: '10.0.0.0/8', tcp_ports: 'all', udp_ports: 'all' },
+      { cidr: '172.16.0.0/12', tcp_ports: 'all', udp_ports: 'all' },
+      { cidr: '192.168.0.0/16', tcp_ports: 'all', udp_ports: 'all' },
+    ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('parseListen accepts host:port, [v6]:port, bare port and objects', () => {
   assert.deepEqual(parseListen('127.0.0.1:9000'), { host: '127.0.0.1', port: 9000 });
   assert.deepEqual(parseListen('[::1]:9001'), { host: '::1', port: 9001 });

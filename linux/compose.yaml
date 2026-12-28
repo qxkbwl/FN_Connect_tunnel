@@ -2,6 +2,7 @@ services:
   gateway:
     build: .
     image: fn-tunnel-gateway:0.1.0
+    # Keep this exact name: Windows/Android login clients auto-discover it.
     container_name: fn-tunnel-gateway
     ports:
       # Bind to the NAS LAN address in production, e.g. NAS_LAN_IP=192.168.1.10.

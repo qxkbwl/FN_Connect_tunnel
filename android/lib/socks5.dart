@@ -159,6 +159,7 @@ class Socks5Server {
   final TunnelClient _client;
   final TunnelLogFn? _onLog;
   final Set<Socket> _connections = {};
+  final Set<ClientStream> _streams = {};
 
   int get port => _server.port;
   InternetAddress get address => _server.address;
@@ -189,6 +190,13 @@ class Socks5Server {
 
   Future<void> close() async {
     await _server.close();
+    // Close tunnel streams owned by accepted connections too: a handler may
+    // be awaiting stream credit (backpressure) and would otherwise stay
+    // suspended with the stream registered on the old client after close().
+    for (final stream in _streams.toList()) {
+      stream.close('server_closed');
+    }
+    _streams.clear();
     for (final socket in _connections.toList()) {
       socket.destroy();
     }
@@ -199,6 +207,7 @@ class Socks5Server {
     _connections.add(socket);
     final log = _onLog;
     var handedToBridge = false;
+    ClientStream? activeStream;
     final iterator = StreamIterator<Uint8List>(socket);
     final pending = <int>[];
 
@@ -254,6 +263,11 @@ class Socks5Server {
         _writeReply(socket, Socks5Reply.generalFailure);
         return;
       }
+      activeStream = stream;
+      _streams.add(stream);
+      unawaited(stream.done.whenComplete(() {
+        _streams.remove(stream);
+      }));
 
       try {
         await stream.openedFuture;
@@ -266,16 +280,43 @@ class Socks5Server {
 
       // ---- bridging ----
       handedToBridge = true;
-      final dataSub = stream.data.listen(socket.add);
+      var terminated = false;
+      final dataSub = stream.data.listen(
+        (bytes) {
+          try {
+            socket.add(bytes);
+          } catch (_) {
+            // Local peer is gone; release the gateway stream right away.
+            if (!terminated) {
+              terminated = true;
+              stream.close('socket_closed');
+              socket.destroy();
+            }
+            return;
+          }
+          stream.ackInbound(bytes.length);
+        },
+        onError: (Object err) {
+          log?.call('warn', 'socks5.stream_data_error: $err');
+        },
+      );
       final finSub = stream.fin.listen((_) {
+        // Remote response finished: half-close our write side so the local app
+        // reads EOF and then closes; that ends the iterator below. Do not
+        // close/destroy here — the app may still be draining buffered data.
         try {
           unawaited(socket.close());
         } catch (_) {
-          socket.destroy();
+          if (!terminated) {
+            terminated = true;
+            stream.close('socket_closed');
+            socket.destroy();
+          }
         }
       });
       unawaited(stream.done.then((reason) {
         log?.call('debug', 'socks5.bridge_closed: $reason');
+        terminated = true;
         socket.destroy();
         _connections.remove(socket);
         unawaited(dataSub.cancel());
@@ -294,9 +335,19 @@ class Socks5Server {
           await stream.drained;
         }
       }
-      stream.end(); // local write side closed: half-close upstream
+      // Local read side ended (app FIN'd/closed the socket). That is the real
+      // terminal signal in Dart — socket.done only tracks our write sink and
+      // completes as soon as we half-close on a remote FIN, which would cut off
+      // an in-flight response. Sending CLOSE here releases the gateway stream
+      // immediately (the slow recovery after cancelling a download); it is
+      // idempotent, so a graceful remote-FIN finish is just a confirmation.
+      if (!terminated) {
+        terminated = true;
+        stream.close('socket_closed');
+      }
     } catch (err) {
       log?.call('warn', 'socks5.socket_error: $err');
+      activeStream?.close('socket_error');
       socket.destroy();
     } finally {
       if (!handedToBridge) {

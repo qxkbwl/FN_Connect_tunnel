@@ -5,14 +5,14 @@
     "required": true,
     "deny_by_default": true,
     "devices": [
-      { "device_id": "dev-windows-01", "token": "REPLACE_WITH_LONG_RANDOM_DEVICE_TOKEN" },
-      { "device_id": "dev-android-01", "token": "REPLACE_WITH_ANOTHER_LONG_RANDOM_TOKEN" }
+      { "device_id": "dev-demo-01", "token": "fn-tunnel-demo-token" }
     ]
   },
   "policy": {
     "allowed_targets": [
-      { "ip": "192.168.1.10", "tcp_ports": [22, 8080, 3389] },
-      { "cidr": "192.168.1.0/24", "tcp_ports": [443] }
+      { "cidr": "10.0.0.0/8", "tcp_ports": "all", "udp_ports": "all" },
+      { "cidr": "172.16.0.0/12", "tcp_ports": "all", "udp_ports": "all" },
+      { "cidr": "192.168.0.0/16", "tcp_ports": "all", "udp_ports": "all" }
     ],
     "allow_unsafe_targets": false,
     "allowed_origins": [],

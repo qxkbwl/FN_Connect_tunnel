@@ -14,6 +14,7 @@ class PortForwardServer {
   final ServerSocket _server;
   final PortForwardConfig config;
   final Set<Socket> _connections = {};
+  final Set<ClientStream> _streams = {};
 
   int get port => _server.port;
   InternetAddress get address => _server.address;
@@ -57,6 +58,11 @@ class PortForwardServer {
       _connections.remove(socket);
       return;
     }
+    _streams.add(stream);
+    unawaited(stream.done.whenComplete(() {
+      _streams.remove(stream);
+      _connections.remove(socket);
+    }));
     try {
       await stream.openedFuture;
     } catch (err) {
@@ -65,14 +71,18 @@ class PortForwardServer {
       _connections.remove(socket);
       return;
     }
-    unawaited(stream.done.whenComplete(() {
-      _connections.remove(socket);
-    }));
     bridgeSocketToStream(socket, stream, onLog: onLog);
   }
 
   Future<void> close() async {
     await _server.close();
+    // Closing the stream wakes a bridge paused on stream.drained; destroying
+    // the socket alone may not deliver onDone while its subscription is
+    // paused, which would leave the stream and bridge alive on the client.
+    for (final stream in _streams.toList()) {
+      stream.close('server_closed');
+    }
+    _streams.clear();
     for (final socket in _connections.toList()) {
       socket.destroy();
     }

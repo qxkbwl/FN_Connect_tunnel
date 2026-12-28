@@ -160,22 +160,28 @@ function handleUdpAssociate({ socket, client, log, listen }) {
   });
 
   stream.on('data', (bytes) => {
-    if (closed || !relay || !clientEndpoint) return;
     try {
-      protocol.decodeAddress(bytes, 0);
-    } catch (err) {
-      log.warn('socks5.udp_bad_reply', { error: err.message });
-      return;
+      if (closed || !relay || !clientEndpoint) return;
+      try {
+        protocol.decodeAddress(bytes, 0);
+      } catch (err) {
+        log.warn('socks5.udp_bad_reply', { error: err.message });
+        return;
+      }
+      const out = Buffer.concat([Buffer.from([0, 0, 0]), bytes]);
+      if (out.length > protocol.MAX_UDP_PAYLOAD + 262) {
+        log.warn('socks5.udp_reply_too_large', { bytes: out.length });
+        return;
+      }
+      relay.send(out, clientEndpoint.port, clientEndpoint.address, (err) => {
+        if (err) log.debug('socks5.udp_send_failed', { error: err.message });
+      });
+      touch();
+    } finally {
+      // The datagram left (or was discarded): release its inbound window so
+      // the gateway can keep sending, without pausing the whole WebSocket.
+      stream.ackInbound?.(bytes.length);
     }
-    const out = Buffer.concat([Buffer.from([0, 0, 0]), bytes]);
-    if (out.length > protocol.MAX_UDP_PAYLOAD + 262) {
-      log.warn('socks5.udp_reply_too_large', { bytes: out.length });
-      return;
-    }
-    relay.send(out, clientEndpoint.port, clientEndpoint.address, (err) => {
-      if (err) log.debug('socks5.udp_send_failed', { error: err.message });
-    });
-    touch();
   });
 
   stream.on('close', (reason) => cleanup(reason || 'stream_closed'));
@@ -245,7 +251,21 @@ function handleConnection(socket, client, log, listen) {
       }
       phase = 'opening';
 
+      let replied = false;
+      // A client that gives up while the gateway is still dialing must not
+      // leave the stream registered in client.streams until WS teardown.
+      const onEarlyClose = () => {
+        if (replied) return;
+        stream.close('client_closed');
+      };
+      socket.once('close', onEarlyClose);
       stream.on('open', () => {
+        if (socket.destroyed) {
+          onEarlyClose();
+          return;
+        }
+        replied = true;
+        socket.removeListener('close', onEarlyClose);
         reply(socket, REP.SUCCEEDED);
         socket.removeListener('data', onData);
         bridgeSocketToStream(socket, stream, log);
@@ -254,10 +274,22 @@ function handleConnection(socket, client, log, listen) {
         phase = 'bridged';
       });
       stream.on('open-error', (reason) => {
+        replied = true;
+        socket.removeListener('close', onEarlyClose);
         const rep = reason === 'TARGET_REFUSED' ? REP.CONNECTION_REFUSED
           : reason === 'TARGET_DENIED' ? REP.NOT_ALLOWED
           : REP.HOST_UNREACHABLE;
         reply(socket, rep);
+        socket.end();
+      });
+      stream.on('close', (reason) => {
+        // Closed before it ever opened (websocket dropped, open timeout):
+        // answer the request instead of leaving the client hanging.
+        if (replied) return;
+        replied = true;
+        socket.removeListener('close', onEarlyClose);
+        log.warn('socks5.stream_closed', { reason });
+        reply(socket, REP.GENERAL_FAILURE);
         socket.end();
       });
     }
@@ -267,7 +299,13 @@ function handleConnection(socket, client, log, listen) {
 }
 
 function createSocks5Server({ listen, client, log }) {
-  const server = net.createServer((socket) => handleConnection(socket, client, log, listen));
+  const sockets = new Set();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+    log.debug('socks5.tcp_accept', { peer: `${socket.remoteAddress}:${socket.remotePort}` });
+    handleConnection(socket, client, log, listen);
+  });
   return {
     server,
     listen() {
@@ -281,7 +319,13 @@ function createSocks5Server({ listen, client, log }) {
       });
     },
     close() {
-      return new Promise((resolve) => server.close(() => resolve()));
+      return new Promise((resolve) => {
+        server.close(() => resolve());
+        for (const socket of sockets) {
+          try { socket.destroy(); } catch {}
+        }
+        sockets.clear();
+      });
     },
   };
 }

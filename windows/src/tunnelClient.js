@@ -3,9 +3,22 @@
 const { EventEmitter } = require('node:events');
 const WebSocket = require('ws');
 const protocol = require('./protocol');
+const {
+  httpErrorText,
+  gatewayStateErrorText,
+  wsCloseErrorText,
+} = require('./error_text');
 
 const MAX_CHUNK = 64 * 1024;
 const BACKOFF_STEPS = [1000, 2000, 4000, 8000, 16000, 30000];
+
+// A Cookie header must stay on one line: control characters would split the
+// handshake request, so reject the whole value rather than strip them.
+function sanitizeCookie(cookie) {
+  const s = String(cookie || '').trim();
+  if (!s || /[\u0000-\u001f\u007f]/.test(s)) return '';
+  return s;
+}
 
 // One logical tunnel stream (maps a local socket to a remote target).
 class ClientStream extends EventEmitter {
@@ -29,6 +42,67 @@ class ClientStream extends EventEmitter {
     this.queuedBytes = 0;
     this.queueLimit = Math.max(MAX_CHUNK, client.limits?.streamQueueBytes || 262144);
     this.lowWatermark = Math.floor(this.queueLimit / 2);
+    this._inboundCreditPending = 0;
+    this._inboundCreditTimer = null;
+    this._endRequested = false;
+    this._finSent = false;
+    this.openTimer = null;
+    const openTimeoutMs = Number(client.limits?.openTimeoutMs || 0);
+    if (openTimeoutMs > 0) {
+      this.openTimer = setTimeout(() => this._onOpenTimeout(), openTimeoutMs);
+      if (this.openTimer.unref) this.openTimer.unref();
+    }
+  }
+
+  _clearOpenTimer() {
+    if (this.openTimer) {
+      clearTimeout(this.openTimer);
+      this.openTimer = null;
+    }
+  }
+
+  _onOpenTimeout() {
+    this.openTimer = null;
+    if (this.opened || this.closed) return;
+    // A gateway that never answers the OPEN would otherwise leave the local
+    // socket waiting forever with no error at all.
+    this.log.warn('stream.open_timeout', { streamId: this.streamId, host: this.host, port: this.port });
+    this.emit('open-error', 'OPEN_TIMEOUT');
+    // Tell the gateway to cancel a pending dial and free the stream slot.
+    this._teardown('open_timeout', true);
+  }
+
+  _clearInboundCredit() {
+    if (this._inboundCreditTimer) {
+      clearImmediate(this._inboundCreditTimer);
+      this._inboundCreditTimer = null;
+    }
+    this._inboundCreditPending = 0;
+  }
+
+  // Consumer-driven inbound credit: bytes are only returned to the gateway
+  // once the local consumer has accepted them, throttling this stream alone.
+  ackInbound(bytes) {
+    if (this.closed || bytes <= 0) return;
+    this._inboundCreditPending += bytes;
+    if (this._inboundCreditTimer) return;
+    this._inboundCreditTimer = setImmediate(() => {
+      this._inboundCreditTimer = null;
+      this._flushInboundCredit();
+    });
+    if (this._inboundCreditTimer.unref) this._inboundCreditTimer.unref();
+  }
+
+  _flushInboundCredit() {
+    if (this.closed) {
+      this._inboundCreditPending = 0;
+      return;
+    }
+    const n = this._inboundCreditPending;
+    this._inboundCreditPending = 0;
+    if (n > 0) {
+      this.client._send(protocol.encodeCredit({ streamId: this.streamId, bytes: n }));
+    }
   }
 
   _sendChunk(chunk) {
@@ -52,6 +126,10 @@ class ClientStream extends EventEmitter {
       this._sendChunk(part);
     }
     if (this.queuedBytes <= this.lowWatermark) this.emit('drain');
+    if (!this.closed && this._endRequested && !this._finSent && this.queue.length === 0) {
+      this._finSent = true;
+      this.client._send(protocol.encodeFin({ streamId: this.streamId }));
+    }
   }
 
   // Called by the local socket when it has data to push to the remote target.
@@ -78,20 +156,34 @@ class ClientStream extends EventEmitter {
       this.log.warn('udp.datagram_too_large', { bytes: bytes.length, max });
       return true;
     }
+    // A UDP sender cannot be paused, so drop datagrams once the bounded queue
+    // is full instead of letting queuedBytes grow without limit.
+    if (this.queuedBytes + bytes.length > this.queueLimit) {
+      this.log.warn('udp.queue_full', {
+        queuedBytes: this.queuedBytes,
+        bytes: bytes.length,
+        limit: this.queueLimit,
+      });
+      return this.queuedBytes <= this.lowWatermark;
+    }
     this.queue.push({ bytes, datagram: true });
     this.queuedBytes += bytes.length;
     this._flush();
     return this.queuedBytes <= this.lowWatermark;
   }
 
-  // Half-close: tell the remote target we will send no more bytes.
+  // Half-close: FIN follows every queued DATA frame so the gateway never
+  // sees the end of the stream before bytes still waiting for credit.
   end() {
     if (this.closed) return;
-    this.client._send(protocol.encodeFin({ streamId: this.streamId }));
+    this._endRequested = true;
+    this._flush();
   }
 
   close(reason = 'local_close') {
     if (this.closed) return;
+    this._clearOpenTimer();
+    this._clearInboundCredit();
     this.closed = true;
     this.queue = [];
     this.queuedBytes = 0;
@@ -102,6 +194,7 @@ class ClientStream extends EventEmitter {
 
   // ---- frames delivered from the gateway ----
   _onOpenResult(msg) {
+    this._clearOpenTimer();
     if (msg.ok) {
       this.opened = true;
       this.emit('open');
@@ -115,12 +208,11 @@ class ClientStream extends EventEmitter {
   _onData(seq, bytes) {
     if (seq !== this.seqInExpected) {
       this.log.warn('data.sequence_mismatch', { streamId: this.streamId, expected: this.seqInExpected, received: seq });
+      this.ackInbound(bytes.length);
       return;
     }
     this.seqInExpected = (this.seqInExpected + 1) >>> 0;
-    this.emit('data', bytes);
-    // Return flow-control credit to the gateway.
-    this.client._send(protocol.encodeCredit({ streamId: this.streamId, bytes: bytes.length }));
+    if (!this.emit('data', bytes)) this.ackInbound(bytes.length);
   }
 
   _onFin() {
@@ -137,12 +229,17 @@ class ClientStream extends EventEmitter {
     this._flush();
   }
 
-  _teardown(reason) {
+  _teardown(reason, notifyGateway = false) {
     if (this.closed) return;
+    this._clearOpenTimer();
+    this._clearInboundCredit();
     this.closed = true;
     this.queue = [];
     this.queuedBytes = 0;
     this.client.streams.delete(this.streamId);
+    if (notifyGateway) {
+      this.client._send(protocol.encodeClose({ streamId: this.streamId, reason }));
+    }
     this.emit('close', reason);
   }
 }
@@ -152,6 +249,7 @@ class TunnelClient extends EventEmitter {
     entryUrl,
     path = '/wisp/',
     token = '',
+    cookie = '',
     insecure = false,
     limits = {},
     log,
@@ -162,6 +260,7 @@ class TunnelClient extends EventEmitter {
     this.entryUrl = entryUrl;
     this.path = path;
     this.token = token;
+    this.cookie = sanitizeCookie(cookie);
     this.insecure = insecure;
     this.limits = { connectTimeoutMs: 10000, heartbeatMs: 30000, ...limits };
     this.log = log;
@@ -179,7 +278,9 @@ class TunnelClient extends EventEmitter {
     this.stats = { txBytes: 0, rxBytes: 0 };
     this.lastPongAt = 0;
     this.lastTickAt = 0;
-    this.inboundPaused = 0;
+    this._openedAt = 0;
+    this._lastPingAt = 0;
+    this.gatewayReady = false;
   }
 
   _setState(state, err) {
@@ -195,19 +296,117 @@ class TunnelClient extends EventEmitter {
   connect() {
     this.closedByUser = false;
     this._clearReconnect();
+    const current = this.ws;
+    if (current) {
+      const readyState = current.readyState;
+      if (readyState === 0 && this.state === 'CONNECTING') return;
+      if (readyState === 1 && this.state === 'READY') return;
+      if (readyState === 0 || readyState === 1) {
+        // Replace a live-but-unusable socket instead of orphaning it: drop its
+        // heartbeat, fail its streams, and detach it before terminating so its
+        // late close/error events cannot clobber the new connection.
+        this.ws = null;
+        this.gatewayReady = false;
+        this._stopHeartbeat();
+        this._failAllStreams('ws_replaced');
+        try {
+          current.terminate();
+        } catch {
+          try { current.close(); } catch {}
+        }
+      }
+    }
     this._setState('CONNECTING');
-    const headers = this.token ? { authorization: `Bearer ${this.token}` } : {};
+    const headers = {};
+    if (this.token) headers.authorization = `Bearer ${this.token}`;
+    if (this.cookie) headers.cookie = this.cookie;
+    this.log.info('ws.handshake', { url: this._url(), hasToken: Boolean(this.token), hasCookie: Boolean(this.cookie) });
     const ws = new this.WebSocketImpl(this._url(), {
       headers,
       rejectUnauthorized: !this.insecure,
       handshakeTimeout: this.limits.connectTimeoutMs,
     });
     this.ws = ws;
-    this.inboundPaused = 0;
+    this.gatewayReady = false;
+
+    ws.on('upgrade', (res) => {
+      const h = (res && res.headers) || {};
+      this.log.info('ws.upgrade', {
+        statusCode: res && res.statusCode,
+        server: h.server || '',
+        via: h.via || '',
+        upgrade: h.upgrade || '',
+      });
+    });
+
+    // Without a listener ws would only surface the HTTP status via an error;
+    // reading the body tells us which hop (FN Connect relay vs. gateway)
+    // refused the upgrade.
+    ws.on('unexpected-response', (req, res) => {
+      const code = res.statusCode;
+      let body = '';
+      let reported = false;
+      let drainTimer = null;
+      const report = () => {
+        if (reported) return;
+        reported = true;
+        this.log.warn('ws.unexpected_response', {
+          statusCode: code,
+          statusMessage: res.statusMessage || '',
+          server: (res.headers && res.headers.server) || '',
+          body: body.slice(0, 400),
+        });
+      };
+      const finish = () => {
+        if (drainTimer) {
+          clearTimeout(drainTimer);
+          drainTimer = null;
+        }
+        report();
+        try { res.destroy(); } catch {}
+        try { req.destroy(); } catch {}
+      };
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { if (body.length < 512) body += chunk; });
+      res.on('end', finish);
+      res.on('aborted', finish);
+      res.on('error', finish);
+      res.on('close', finish);
+      // A relay that neither finishes nor closes the body must not leak the socket.
+      drainTimer = setTimeout(finish, 1000);
+      if (drainTimer.unref) drainTimer.unref();
+
+      if (this.ws !== ws) { finish(); return; }
+      this.ws = null;
+      this._stopHeartbeat();
+      this._failAllStreams('ws_closed');
+      if (this.closedByUser) {
+        this._setState('DISCONNECTED');
+        return;
+      }
+      if (code === 403) {
+        // 401/403-style auth failures do not heal by retrying; wait for a new
+        // device token or login cookie via setToken/setCookie.
+        this._clearReconnect();
+        this._setState('AUTH_REQUIRED', httpErrorText(403));
+        return;
+      }
+      this._setState('BACKOFF', httpErrorText(code));
+      this._scheduleReconnect();
+    });
 
     ws.on('open', () => {
+      if (this.ws !== ws) {
+        try { ws.terminate(); } catch { try { ws.close(); } catch {} }
+        return;
+      }
       this.backoffIndex = 0;
-      this.log.info('ws.open', {});
+      this._openedAt = this._now();
+      const sock = ws._socket || ws.socket;
+      this.log.info('ws.open', {
+        remote: sock ? `${sock.remoteAddress}:${sock.remotePort}` : '',
+        protocol: ws.protocol || '',
+      });
       ws.send(protocol.encodeState({ stateCode: protocol.STATE.READY }));
       this.lastPongAt = this._now();
       this._startHeartbeat();
@@ -217,7 +416,7 @@ class TunnelClient extends EventEmitter {
     });
 
     ws.on('message', (data, isBinary) => {
-      if (!isBinary) return;
+      if (this.ws !== ws || !isBinary) return;
       let msg;
       try {
         msg = protocol.decodeMessage(Buffer.isBuffer(data) ? data : Buffer.from(data));
@@ -229,28 +428,39 @@ class TunnelClient extends EventEmitter {
     });
 
     ws.on('pong', () => {
+      if (this.ws !== ws) return;
       this.lastPongAt = this._now();
+      this.log.debug('ws.pong', { rttMs: this._lastPingAt ? this._now() - this._lastPingAt : null });
     });
 
     ws.on('close', (code, reason) => {
+      if (this.ws !== ws) return;
+      this.ws = null;
+      this.gatewayReady = false;
+      this.log.info('ws.close', {
+        code,
+        reason: reason ? reason.toString() : '',
+        uptimeMs: this._openedAt ? this._now() - this._openedAt : 0,
+      });
       this._stopHeartbeat();
-      this.inboundPaused = 0;
       this._failAllStreams('ws_closed');
       if (code === 1008 || code === 4403) {
-        this._setState('AUTH_REQUIRED', reason?.toString() || 'auth required');
+        this._setState('AUTH_REQUIRED', wsCloseErrorText(code, reason?.toString()));
         return; // do not auto-retry on auth failure
       }
       if (this.closedByUser) {
         this._setState('DISCONNECTED');
         return;
       }
-      this._setState('BACKOFF', `ws closed: ${code}`);
+      this._setState('BACKOFF', wsCloseErrorText(code, reason?.toString()));
       this._scheduleReconnect();
     });
 
     ws.on('error', (err) => {
       this.log.warn('ws.error', { error: err.message });
-      this.emit('error', err);
+      // A stale socket must not reach listeners after disconnect/replacement,
+      // and a client without an error listener must not crash the process.
+      if (this.ws === ws && this.listenerCount('error') > 0) this.emit('error', err);
     });
   }
 
@@ -273,14 +483,54 @@ class TunnelClient extends EventEmitter {
     return true;
   }
 
+  // Replace the login session cookie sent on the handshake. Same reconnect
+  // rules as setToken: the gateway only sees it on a fresh connection.
+  setCookie(cookie) {
+    const next = sanitizeCookie(cookie);
+    if (next === this.cookie) return false;
+    this.cookie = next;
+    const ws = this.ws;
+    const live = ws && (ws.readyState === 0 || ws.readyState === 1);
+    if (live) {
+      this._forceReconnect('cookie_updated', true);
+    } else if (this.state === 'BACKOFF' || this.state === 'AUTH_REQUIRED') {
+      this.closedByUser = false;
+      this.backoffIndex = 0;
+      this.ws = null;
+      this.connect();
+    }
+    return true;
+  }
+
+  // Replace the gateway entry URL. Same reconnect rules as setToken: the
+  // target is fixed when a connection starts, so a live one is dropped first.
+  setEntryUrl(entryUrl) {
+    const next = String(entryUrl || '').replace(/\/+$/, '');
+    if (!next || next === this.entryUrl) return false;
+    this.entryUrl = next;
+    const ws = this.ws;
+    const live = ws && (ws.readyState === 0 || ws.readyState === 1);
+    if (live) {
+      this._forceReconnect('entry_updated', true);
+    } else if (this.state === 'BACKOFF' || this.state === 'AUTH_REQUIRED') {
+      this.closedByUser = false;
+      this.backoffIndex = 0;
+      this.ws = null;
+      this.connect();
+    }
+    return true;
+  }
+
   disconnect() {
     this.closedByUser = true;
     this._clearReconnect();
     this._stopHeartbeat();
     this._failAllStreams('user_disconnect');
-    if (this.ws) {
-      try { this.ws.close(1000, 'user disconnect'); } catch {}
-      this.ws = null;
+    const ws = this.ws;
+    this.ws = null;
+    this.gatewayReady = false;
+    if (ws) {
+      try { ws.close(1000, 'user disconnect'); } catch {}
     }
     this._setState('DISCONNECTED');
   }
@@ -322,9 +572,14 @@ class TunnelClient extends EventEmitter {
       }
       this.lastTickAt = now;
       if (now - this.lastPongAt > this.limits.heartbeatMs * 3) {
+        this.log.warn('ws.pong_missing', {
+          silentMs: now - this.lastPongAt,
+          heartbeatMs: this.limits.heartbeatMs,
+        });
         this._forceReconnect('pong_timeout', false);
         return;
       }
+      this._lastPingAt = now;
       try { this.ws.ping(); } catch {}
     }, this.limits.heartbeatMs);
     if (this.heartbeatTimer.unref) this.heartbeatTimer.unref();
@@ -341,23 +596,6 @@ class TunnelClient extends EventEmitter {
       ws.terminate();
     } catch {
       try { ws.close(); } catch {}
-    }
-  }
-
-  // Whole-WS inbound backpressure: pause reading while any bridged local
-  // socket is backed up, resume when the last one drains.
-  _pauseInbound() {
-    this.inboundPaused += 1;
-    if (this.inboundPaused === 1 && this.ws && typeof this.ws.pause === 'function') {
-      try { this.ws.pause(); } catch {}
-    }
-  }
-
-  _resumeInbound() {
-    if (this.inboundPaused === 0) return;
-    this.inboundPaused -= 1;
-    if (this.inboundPaused === 0 && this.ws && typeof this.ws.resume === 'function') {
-      try { this.ws.resume(); } catch {}
     }
   }
 
@@ -414,12 +652,26 @@ class TunnelClient extends EventEmitter {
   }
 
   _onState(msg) {
+    this.log.info('gateway.state', { stateCode: msg.stateCode, err: msg.err || '' });
     switch (msg.stateCode) {
-      case protocol.STATE.READY: this._setState('READY'); break;
-      case protocol.STATE.AUTH_REQUIRED: this._setState('AUTH_REQUIRED', msg.err); break;
-      case protocol.STATE.AUTH_DENIED: this._setState('AUTH_REQUIRED', msg.err || 'denied'); break;
-      case protocol.STATE.BACKOFF: this._setState('BACKOFF', msg.err); break;
-      default: this._setState('ERROR', msg.err); break;
+      case protocol.STATE.READY:
+        this.gatewayReady = true;
+        this._setState('READY');
+        break;
+      case protocol.STATE.AUTH_REQUIRED:
+        this._setState('AUTH_REQUIRED', gatewayStateErrorText(msg.err, { authRequired: true }));
+        break;
+      case protocol.STATE.AUTH_DENIED:
+        this._setState('AUTH_REQUIRED', gatewayStateErrorText(msg.err, { authDenied: true }));
+        break;
+      case protocol.STATE.BACKOFF:
+        this._setState('BACKOFF', gatewayStateErrorText(msg.err, {
+          fallback: '网关要求稍后重试，正在自动重连',
+        }));
+        break;
+      default:
+        this._setState('ERROR', gatewayStateErrorText(msg.err));
+        break;
     }
   }
 
@@ -434,7 +686,9 @@ class TunnelClient extends EventEmitter {
   // Open a stream to a remote target. Returns a ClientStream immediately;
   // listen for 'open' / 'open-error' / 'data' / 'fin' / 'close'.
   openStream({ host, port, transport = protocol.TRANSPORT.TCP }) {
-    if (this.ws && this.ws.readyState !== this.WebSocketImpl.OPEN) {
+    // Without a live socket the OPEN frame would be dropped silently and the
+    // caller would wait forever, so refuse instead.
+    if (!this.ws || this.ws.readyState !== this.WebSocketImpl.OPEN) {
       throw new Error('tunnel not connected');
     }
     let id = this.nextRequestId;

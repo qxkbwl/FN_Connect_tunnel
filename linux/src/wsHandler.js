@@ -12,6 +12,14 @@ const { UdpAssociation } = require('./udpAssociation');
 const { maskDeviceId } = require('./logger');
 
 const WS_OPEN = 1;
+const HALF_CLOSE_TIMEOUT_MS = 60000;
+const CLOSE_FLUSH_TIMEOUT_MS = 60000;
+
+function destroyOnSocketError() {
+  this.destroy();
+}
+
+function swallowSocketError() {}
 
 function parseRequestUrl(req) {
   try {
@@ -60,7 +68,11 @@ function rejectUpgrade(socket, statusCode, statusText, body) {
     'Cache-Control: no-store\r\n' +
     '\r\n' +
     text;
-  socket.write(response, () => socket.destroy());
+  try {
+    socket.write(response, () => socket.destroy());
+  } catch {
+    socket.destroy();
+  }
 }
 
 function withTimeout(promise, ms, code) {
@@ -88,23 +100,41 @@ class Stream {
     this.seqInExpected = 0;
     this.txBytes = 0;
     this.rxBytes = 0;
-    this.queue = [];
-    this.queued = 0;
+    // Frames waiting to go to the client, in strict order. DATA is only
+    // encoded when the per-stream client credit allows it, so a slow local
+    // consumer throttles this stream alone instead of the whole WebSocket.
+    this.outbound = [];
+    this.queued = 0; // DATA bytes handed to ws.send whose callback has not fired
+    this.pendingFrames = 0;
     this.pumping = false;
+    this.clientCredit = this.limits.stream_queue_bytes;
+    this.inboundCreditRemaining = this.limits.stream_queue_bytes;
+    this.socketPaused = false;
+    this.closeWhenFlushed = false;
+    this.inboundCreditPending = 0;
+    this.inboundCreditScheduled = false;
+    this.inboundCreditBlocked = false;
+    this.inboundCreditTimer = null;
     this.released = false;
     this.aborted = false;
     this.sentFin = false;
     this.sentClose = false;
     this.closeReason = null;
-    this.wsPaused = false;
     this.halfCloseTimer = null;
+    this.closeFlushTimer = null;
     this.startedAt = Date.now();
 
-    socket.on('data', (chunk) => this.onTargetData(chunk));
-    socket.on('end', () => this.onTargetEnd());
-    socket.on('close', () => this.onTargetClose());
-    socket.on('error', (err) => this.onTargetError(err));
-    socket.on('drain', () => this.resumeWs());
+    this._onTargetData = (chunk) => this.onTargetData(chunk);
+    this._onTargetEnd = () => this.onTargetEnd();
+    this._onTargetClose = () => this.onTargetClose();
+    this._onTargetError = (err) => this.onTargetError(err);
+    this._onTargetDrain = () => this.onTargetDrain();
+
+    socket.on('data', this._onTargetData);
+    socket.on('end', this._onTargetEnd);
+    socket.on('close', this._onTargetClose);
+    socket.on('error', this._onTargetError);
+    socket.on('drain', this._onTargetDrain);
   }
 
   start() {
@@ -122,13 +152,74 @@ class Stream {
       this.log.warn('data.sequence_mismatch', { expected: this.seqInExpected, received: seq });
       return;
     }
-    this.seqInExpected = (this.seqInExpected + 1) >>> 0;
     const length = bytes.length;
+    if (length > this.inboundCreditRemaining) {
+      this.log.warn('data.credit_exceeded', {
+        streamId: this.streamId,
+        bytes: length,
+        remaining: this.inboundCreditRemaining,
+      });
+      this.session.send(
+        protocol.encodeClose({ streamId: this.streamId, reason: 'FLOW_CONTROL' }),
+      );
+      this.abort('FLOW_CONTROL');
+      return;
+    }
+    this.seqInExpected = (this.seqInExpected + 1) >>> 0;
     if (length === 0) return;
+    this.inboundCreditRemaining -= length;
     this.txBytes += length;
     this.session.txBytes += length;
-    if (!this.socket.write(bytes)) this.pauseWs();
-    this.session.send(protocol.encodeCredit({ streamId: this.streamId, bytes: length }));
+    let ok = true;
+    try {
+      ok = this.socket.write(bytes);
+    } catch {
+      ok = false;
+    }
+    this.inboundCreditPending += length;
+    if (!ok) this.inboundCreditBlocked = true;
+    if (!this.inboundCreditBlocked) this.scheduleInboundCredit();
+  }
+
+  // Return client->target credit only once the target socket accepted the
+  // bytes, batching per event-loop turn instead of one CREDIT per DATA frame.
+  scheduleInboundCredit() {
+    if (this.inboundCreditScheduled || this.released || this.aborted) return;
+    this.inboundCreditScheduled = true;
+    this.inboundCreditTimer = setImmediate(() => {
+      this.inboundCreditTimer = null;
+      this.inboundCreditScheduled = false;
+      this.flushInboundCredit();
+    });
+    if (this.inboundCreditTimer.unref) this.inboundCreditTimer.unref();
+  }
+
+  flushInboundCredit() {
+    if (this.released || this.aborted || this.inboundCreditBlocked) return;
+    const n = this.inboundCreditPending;
+    this.inboundCreditPending = 0;
+    if (n > 0) {
+      this.inboundCreditRemaining = Math.min(
+        this.limits.stream_queue_bytes,
+        this.inboundCreditRemaining + n,
+      );
+      this.session.send(protocol.encodeCredit({ streamId: this.streamId, bytes: n }));
+    }
+  }
+
+  onTargetDrain() {
+    if (this.released || this.aborted) return;
+    this.inboundCreditBlocked = false;
+    if (this.inboundCreditPending > 0) this.scheduleInboundCredit();
+  }
+
+  clearInboundCredit() {
+    if (this.inboundCreditTimer) {
+      clearImmediate(this.inboundCreditTimer);
+      this.inboundCreditTimer = null;
+    }
+    this.inboundCreditScheduled = false;
+    this.inboundCreditPending = 0;
   }
 
   onClientFin() {
@@ -143,7 +234,7 @@ class Stream {
   }
 
   onClientClose(reason) {
-    if (this.aborted) return;
+    if (this.aborted || this.released) return;
     this.abort(reason || 'CLIENT_CLOSE');
   }
 
@@ -151,11 +242,20 @@ class Stream {
 
   onTargetData(chunk) {
     if (this.released || this.aborted) return;
-    const frame = protocol.encodeData({ streamId: this.streamId, seq: this.seqOut, bytes: chunk });
-    this.seqOut = (this.seqOut + 1) >>> 0;
-    this.rxBytes += chunk.length;
-    this.session.rxBytes += chunk.length;
-    this.enqueue(frame, chunk.length);
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    if (bytes.length === 0) return;
+    this.rxBytes += bytes.length;
+    this.session.rxBytes += bytes.length;
+    this.outbound.push({ kind: 'data', bytes, offset: 0 });
+    this.pump();
+    this.updateTargetPause();
+  }
+
+  onClientCredit(bytes) {
+    if (this.released || this.aborted || !(bytes > 0)) return;
+    this.clientCredit = Math.min(this.limits.stream_queue_bytes, this.clientCredit + bytes);
+    this.pump();
+    this.updateTargetPause();
   }
 
   onTargetEnd() {
@@ -163,95 +263,183 @@ class Stream {
     this.sendFinOnce();
     // Wait for the client FIN, but do not hold a half-open stream forever.
     if (!this.halfCloseTimer) {
-      this.halfCloseTimer = setTimeout(() => this.onTargetClose(), 60000);
+      this.halfCloseTimer = setTimeout(() => {
+        this.halfCloseTimer = null;
+        this.onTargetClose();
+      }, HALF_CLOSE_TIMEOUT_MS);
       this.halfCloseTimer.unref();
     }
   }
 
   onTargetClose() {
-    if (this.released) return;
+    if (this.released || this.aborted) return;
+    this._clearHalfCloseTimer();
     this.sendFinOnce();
     this.sendCloseOnce('TARGET_CLOSED');
-    this.release();
+    // Keep the mapping alive until every queued frame (including DATA still
+    // waiting for client credit) has left, otherwise late CREDIT frames
+    // from the client would have no stream to land on.
+    this.closeWhenFlushed = true;
+    this._armCloseFlushTimer();
+    this.pump();
+    this.maybeFinish();
   }
 
   onTargetError(err) {
-    if (this.released) return;
+    if (this.released || this.aborted) return;
+    this._clearHalfCloseTimer();
     this.log.warn('stream.target_error', { errorCode: err.code || 'TARGET_ERROR' });
+    try {
+      this.socket.destroy();
+    } catch {
+      // socket already gone
+    }
     this.sendCloseOnce(err.code || 'TARGET_ERROR');
-    this.release();
+    this.closeWhenFlushed = true;
+    this._armCloseFlushTimer();
+    this.pump();
+    this.maybeFinish();
+  }
+
+  _clearHalfCloseTimer() {
+    if (this.halfCloseTimer) {
+      clearTimeout(this.halfCloseTimer);
+      this.halfCloseTimer = null;
+    }
+  }
+
+  // A client that never returns credit must not pin a closed stream (and its
+  // buffered DATA) in the session forever.
+  _armCloseFlushTimer() {
+    if (this.closeFlushTimer || this.released || this.aborted) return;
+    const configured = Number(this.limits.close_flush_timeout_ms);
+    const timeoutMs = Number.isFinite(configured) && configured > 0
+      ? configured
+      : CLOSE_FLUSH_TIMEOUT_MS;
+    this.closeFlushTimer = setTimeout(() => {
+      this.closeFlushTimer = null;
+      if (this.released || this.aborted) return;
+      this.log.warn('stream.close_timeout', {
+        streamId: this.streamId,
+        pendingFrames: this.pendingFrames,
+        queued: this.queued,
+      });
+      this.session.send(protocol.encodeClose({
+        streamId: this.streamId,
+        reason: this.closeReason || 'CLOSE_TIMEOUT',
+      }));
+      this.abort('CLOSE_FLUSH_TIMEOUT');
+    }, timeoutMs);
+    if (this.closeFlushTimer.unref) this.closeFlushTimer.unref();
   }
 
   // ---- outbound queue / backpressure ------------------------------------
 
-  enqueue(frame, bytes) {
-    if (this.aborted) return;
-    this.queue.push({ frame, bytes });
-    this.queued += bytes;
-    this.session.queuedTotal += bytes;
-    this.pump();
-    this.maybePauseSocket();
+  pump() {
+    if (this.pumping || this.aborted || this.released) return;
+    this.pumping = true;
+    while (!this.aborted && !this.released) {
+      const item = this.outbound[0];
+      if (!item) break;
+      if (item.kind === 'data') {
+        if (this.clientCredit <= 0) break;
+        const room = Math.min(
+          this.limits.stream_queue_bytes - this.queued,
+          this.limits.device_queue_bytes - this.session.queuedTotal,
+        );
+        if (room <= 0) break;
+        const remaining = item.bytes.length - item.offset;
+        const n = Math.min(remaining, this.clientCredit, room);
+        const part = item.offset === 0 && n === item.bytes.length
+          ? item.bytes
+          : item.bytes.subarray(item.offset, item.offset + n);
+        const frame = protocol.encodeData({
+          streamId: this.streamId,
+          seq: this.seqOut,
+          bytes: part,
+        });
+        this.seqOut = (this.seqOut + 1) >>> 0;
+        this.clientCredit -= n;
+        item.offset += n;
+        if (item.offset >= item.bytes.length) this.outbound.shift();
+        this.queued += n;
+        this.session.queuedTotal += n;
+        this._sendFrame(frame, () => this.onDataSent(n));
+        if (this.aborted) break;
+        continue;
+      }
+      this.outbound.shift();
+      if (item.kind === 'fin') {
+        this._sendFrame(protocol.encodeFin({ streamId: this.streamId }));
+      } else if (item.kind === 'close') {
+        this._sendFrame(protocol.encodeClose({ streamId: this.streamId, reason: item.reason }));
+      }
+      if (this.aborted) break;
+    }
+    this.pumping = false;
+    if (this.aborted || this.released) return;
+    this.updateTargetPause();
+    this.maybeFinish();
   }
 
-  pump() {
-    if (this.pumping || this.aborted) return;
-    this.pumping = true;
-    const step = () => {
-      if (this.aborted) {
-        this.pumping = false;
-        return;
-      }
-      const item = this.queue.shift();
-      if (!item) {
-        this.pumping = false;
-        this.maybeResumeSocket();
-        return;
-      }
-      this.ws.send(item.frame, { binary: true }, (err) => {
-        // abort() may already have zeroed the queued counters.
-        if (!this.aborted) {
-          this.queued -= item.bytes;
-          this.session.queuedTotal -= item.bytes;
-        }
+  _sendFrame(frame, onSent) {
+    if (this.aborted || this.released) return;
+    if (this.ws.readyState !== WS_OPEN) {
+      this.abort('WS_CLOSED');
+      return;
+    }
+    this.pendingFrames += 1;
+    try {
+      this.ws.send(frame, { binary: true }, (err) => {
+        this.pendingFrames -= 1;
         if (err) {
           this.abort('WS_SEND_ERROR');
           return;
         }
-        if (this.aborted) return;
-        step();
+        if (onSent) onSent();
+        this.maybeFinish();
       });
-    };
-    step();
-  }
-
-  maybePauseSocket() {
-    if (this.released) return;
-    const overStream = this.queued > this.limits.stream_queue_bytes;
-    const overDevice = this.session.queuedTotal > this.limits.device_queue_bytes;
-    if ((overStream || overDevice) && !this.socket.isPaused()) this.socket.pause();
-  }
-
-  maybeResumeSocket() {
-    if (this.released) return;
-    if (
-      this.queued <= this.limits.stream_queue_bytes &&
-      this.session.queuedTotal <= this.limits.device_queue_bytes &&
-      this.socket.isPaused()
-    ) {
-      this.socket.resume();
+    } catch {
+      this.pendingFrames -= 1;
+      this.abort('WS_SEND_ERROR');
     }
   }
 
-  pauseWs() {
-    if (this.wsPaused || this.aborted) return;
-    this.wsPaused = true;
-    this.session.pauseWs();
+  onDataSent(bytes) {
+    if (this.aborted || this.released) return;
+    this.queued = Math.max(0, this.queued - bytes);
+    const before = this.session.queuedTotal;
+    this.session.queuedTotal = Math.max(0, before - bytes);
+    this.updateTargetPause();
+    const cap = this.limits.device_queue_bytes;
+    if (before >= cap && this.session.queuedTotal < cap) {
+      this.session.recheckTargetPauses();
+    } else {
+      this.pump();
+    }
   }
 
-  resumeWs() {
-    if (!this.wsPaused) return;
-    this.wsPaused = false;
-    this.session.resumeWs();
+  updateTargetPause() {
+    if (this.released || this.aborted || this.socket.destroyed) return;
+    const shouldPause =
+      this.clientCredit <= 0 ||
+      this.queued >= this.limits.stream_queue_bytes ||
+      this.session.queuedTotal >= this.limits.device_queue_bytes;
+    if (shouldPause && !this.socketPaused) {
+      this.socketPaused = true;
+      try {
+        this.socket.pause();
+      } catch {
+        // socket already gone
+      }
+    } else if (!shouldPause && this.socketPaused) {
+      this.socketPaused = false;
+      try {
+        this.socket.resume();
+      } catch {
+        // socket already gone
+      }
+    }
   }
 
   // ---- lifecycle --------------------------------------------------------
@@ -266,57 +454,76 @@ class Stream {
   }
 
   sendFinOnce() {
-    if (this.sentFin) return;
+    if (this.sentFin || this.aborted || this.released) return;
     this.sentFin = true;
-    this.enqueue(protocol.encodeFin({ streamId: this.streamId }), 0);
+    this.outbound.push({ kind: 'fin' });
+    this.pump();
   }
 
   sendCloseOnce(reason) {
-    if (this.sentClose) return;
+    if (this.sentClose || this.aborted || this.released) return;
     this.sentClose = true;
     this.closeReason = reason;
-    this.enqueue(protocol.encodeClose({ streamId: this.streamId, reason }), 0);
+    this.outbound.push({ kind: 'close', reason });
+    this.pump();
   }
 
-  // Remove the stream and socket but keep flushing queued frames.
-  release() {
+  maybeFinish() {
+    if (this.released || this.aborted || !this.closeWhenFlushed) return;
+    if (this.outbound.length === 0 && this.pendingFrames === 0) this.release();
+  }
+
+  _finalize(reason, useCloseReason) {
     if (this.released) return;
     this.released = true;
-    clearTimeout(this.halfCloseTimer);
-    this.halfCloseTimer = null;
+    this._clearHalfCloseTimer();
+    if (this.closeFlushTimer) {
+      clearTimeout(this.closeFlushTimer);
+      this.closeFlushTimer = null;
+    }
+    this.clearInboundCredit();
     this.session.streams.delete(this.streamId);
     this._releaseDeviceSlot();
-    this.socket.destroy();
-    this.resumeWs();
+    this.socket.removeListener('data', this._onTargetData);
+    this.socket.removeListener('end', this._onTargetEnd);
+    this.socket.removeListener('close', this._onTargetClose);
+    this.socket.removeListener('error', this._onTargetError);
+    this.socket.removeListener('drain', this._onTargetDrain);
+    // Keep an error listener so a late socket error cannot crash the process,
+    // but do not retain the Stream through it.
+    this.socket.on('error', swallowSocketError);
+    try {
+      this.socket.destroy();
+    } catch {
+      // socket already gone
+    }
     this.log.info('stream.close', {
-      reason: this.closeReason || 'TARGET_CLOSED',
+      reason: useCloseReason && this.closeReason ? this.closeReason : reason,
       durationMs: Date.now() - this.startedAt,
       txBytes: this.txBytes,
       rxBytes: this.rxBytes,
     });
   }
 
+  // All frames were handed to ws.send and flushed: remove the stream.
+  release() {
+    if (this.released) return;
+    this._finalize(this.closeReason || 'TARGET_CLOSED', true);
+  }
+
   // Hard stop: drop pending frames (client closed or websocket gone).
   abort(reason) {
-    if (this.aborted) return;
+    if (this.aborted || this.released) return;
     this.aborted = true;
-    this.session.queuedTotal -= this.queued;
+    this._clearHalfCloseTimer();
+    const before = this.session.queuedTotal;
+    this.session.queuedTotal = Math.max(0, before - this.queued);
     this.queued = 0;
-    this.queue = [];
-    this.resumeWs();
-    if (!this.released) {
-      this.released = true;
-      clearTimeout(this.halfCloseTimer);
-      this.halfCloseTimer = null;
-      this.session.streams.delete(this.streamId);
-      this._releaseDeviceSlot();
-      this.socket.destroy();
-      this.log.info('stream.close', {
-        reason,
-        durationMs: Date.now() - this.startedAt,
-        txBytes: this.txBytes,
-        rxBytes: this.rxBytes,
-      });
+    this.outbound = [];
+    this.pendingFrames = 0;
+    this._finalize(reason, false);
+    if (typeof this.session.notifyQueuedTotalDecreased === 'function') {
+      this.session.notifyQueuedTotalDecreased(before);
     }
   }
 }
@@ -332,11 +539,10 @@ class Session {
     this.gateway = gateway;
     this.limits = config.policy.limits;
     this.streams = new Map();
-    this.pendingOpens = new Map(); // requestId -> release() for in-flight dials
+    this.pendingOpens = new Map(); // requestId -> { release, cancel }
     this.queuedTotal = 0;
     this.txBytes = 0;
     this.rxBytes = 0;
-    this.wsPauseCount = 0;
     this.closed = false;
     this.metricsTimer = null;
     this.startedAt = Date.now();
@@ -364,24 +570,18 @@ class Session {
     this.ws.send(frame, { binary: true }, () => {});
   }
 
-  pauseWs() {
-    this.wsPauseCount += 1;
-    if (this.wsPauseCount !== 1) return;
-    try {
-      this.ws._socket?.pause();
-    } catch {
-      // best effort
+  recheckTargetPauses() {
+    if (this.closed) return;
+    for (const stream of this.streams.values()) {
+      if (typeof stream.updateTargetPause === 'function') stream.updateTargetPause();
+      if (typeof stream.pump === 'function') stream.pump();
     }
   }
 
-  resumeWs() {
-    if (this.wsPauseCount === 0) return;
-    this.wsPauseCount -= 1;
-    if (this.wsPauseCount !== 0) return;
-    try {
-      this.ws._socket?.resume();
-    } catch {
-      // best effort
+  notifyQueuedTotalDecreased(before) {
+    const cap = this.limits.device_queue_bytes;
+    if (!this.closed && before >= cap && this.queuedTotal < cap) {
+      this.recheckTargetPauses();
     }
   }
 
@@ -406,9 +606,13 @@ class Session {
       case protocol.TYPES.DATA:
         this.handleData(msg);
         break;
-      case protocol.TYPES.CREDIT:
-        // Advisory from the client; outbound backpressure is queue-based.
+      case protocol.TYPES.CREDIT: {
+        const stream = this.streams.get(msg.streamId);
+        if (stream && typeof stream.onClientCredit === 'function') {
+          stream.onClientCredit(msg.bytes);
+        }
         break;
+      }
       case protocol.TYPES.FIN: {
         const stream = this.streams.get(msg.streamId);
         if (stream) stream.onClientFin();
@@ -416,7 +620,12 @@ class Session {
       }
       case protocol.TYPES.CLOSE: {
         const stream = this.streams.get(msg.streamId);
-        if (stream) stream.onClientClose(msg.reason);
+        if (stream) {
+          stream.onClientClose(msg.reason);
+        } else {
+          const pending = this.pendingOpens.get(msg.streamId);
+          if (pending) pending.cancel();
+        }
         break;
       }
       default:
@@ -471,20 +680,43 @@ class Session {
     // frames cannot overshoot the limits.
     gateway.pendingTotal += 1;
     gateway.pendingByDevice.set(deviceId, devicePending + 1);
+    let pendingDone = false;
     const releasePending = () => {
-      if (!this.pendingOpens.delete(requestId)) return;
+      if (pendingDone) return;
+      pendingDone = true;
+      this.pendingOpens.delete(requestId);
       gateway.pendingTotal -= 1;
       const left = (gateway.pendingByDevice.get(deviceId) || 1) - 1;
       if (left > 0) gateway.pendingByDevice.set(deviceId, left);
       else gateway.pendingByDevice.delete(deviceId);
     };
-    this.pendingOpens.set(requestId, releasePending);
+    let settled = false;
+    let cancelled = false;
+    let dialSocket = null;
+    let dialTimer = null;
+    const cancelPending = () => {
+      if (settled || pendingDone) return;
+      cancelled = true;
+      settled = true;
+      if (dialTimer) {
+        clearTimeout(dialTimer);
+        dialTimer = null;
+      }
+      if (dialSocket) dialSocket.destroy();
+      releasePending();
+      this.log.debug('dial.cancelled', { requestId });
+    };
+    this.pendingOpens.set(requestId, {
+      release: releasePending,
+      cancel: cancelPending,
+    });
 
     let ip;
     try {
       ip = await this.resolveTarget(msg.host, msg.port);
     } catch (err) {
       releasePending();
+      if (cancelled || this.closed) return;
       if (err.code === 'TARGET_DENIED') {
         this.log.warn('acl.deny', {
           target: String(msg.host),
@@ -497,30 +729,33 @@ class Session {
       }
       return;
     }
-    if (this.closed) {
+    if (this.closed || cancelled || settled) {
       releasePending();
+      if (dialSocket) dialSocket.destroy();
       return;
     }
 
     const started = Date.now();
     const socket = net.connect({ host: ip, port: msg.port, allowHalfOpen: true });
+    dialSocket = socket;
     socket.setNoDelay(true);
-    let settled = false;
 
-    const timer = setTimeout(() => {
+    dialTimer = setTimeout(() => {
       if (settled) return;
       settled = true;
+      dialTimer = null;
       socket.destroy();
       releasePending();
       this.log.warn('dial.timeout', { target: ip, port: msg.port, durationMs: Date.now() - started });
       this.send(protocol.encodeOpenResult({ requestId, ok: 0, reason: 'DIAL_TIMEOUT' }));
     }, this.limits.dial_timeout_ms);
-    timer.unref();
+    if (dialTimer.unref) dialTimer.unref();
 
     const onDialError = (err) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clearTimeout(dialTimer);
+      dialTimer = null;
       socket.destroy();
       releasePending();
       this.log.warn('dial.failed', {
@@ -531,13 +766,15 @@ class Session {
       });
       this.send(protocol.encodeOpenResult({ requestId, ok: 0, reason: 'TARGET_REFUSED' }));
     };
-    socket.once('error', onDialError);
-    socket.once('close', () => {
+    const onDialClose = () => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clearTimeout(dialTimer);
+      dialTimer = null;
       releasePending();
-    });
+    };
+    socket.once('error', onDialError);
+    socket.once('close', onDialClose);
 
     socket.once('connect', () => {
       if (settled) {
@@ -545,10 +782,12 @@ class Session {
         return;
       }
       settled = true;
-      clearTimeout(timer);
+      clearTimeout(dialTimer);
+      dialTimer = null;
       socket.removeListener('error', onDialError);
+      socket.removeListener('close', onDialClose);
       releasePending();
-      if (this.closed) {
+      if (this.closed || cancelled) {
         socket.destroy();
         return;
       }
@@ -631,7 +870,7 @@ class Session {
     this.closed = true;
     clearInterval(this.metricsTimer);
     this.metricsTimer = null;
-    for (const release of [...this.pendingOpens.values()]) release();
+    for (const pending of [...this.pendingOpens.values()]) pending.cancel();
     for (const stream of [...this.streams.values()]) stream.abort('WS_CLOSED');
     this.streams.clear();
     this.log.info('session.close', {
@@ -662,7 +901,7 @@ function createWispHandler({ config, logger, acl }) {
   wss.on('error', (err) => logger.warn('ws.server_error', { errorCode: err.code || 'WS_ERROR' }));
 
   function handleUpgrade(req, socket, head) {
-    socket.on('error', () => {});
+    socket.on('error', destroyOnSocketError);
     const url = parseRequestUrl(req);
     if (!url) {
       rejectUpgrade(socket, 400, 'Bad Request', 'bad request');
@@ -736,17 +975,28 @@ function createWispHandler({ config, logger, acl }) {
 
     const heartbeatSec = limits.heartbeat_interval_sec;
     if (heartbeatSec > 0) {
+      // Tolerate one missed pong round: a paused/busy client gets ~3
+      // heartbeat intervals before the socket is torn down.
       ws.isAlive = true;
+      let missed = 0;
       ws.on('pong', () => {
         ws.isAlive = true;
+        missed = 0;
       });
       const timer = setInterval(() => {
         if (ws.isAlive === false) {
-          ws.terminate();
-          return;
+          missed += 1;
+          if (missed >= 2) {
+            ws.terminate();
+            return;
+          }
         }
         ws.isAlive = false;
-        ws.ping();
+        try {
+          ws.ping();
+        } catch {
+          // socket already gone
+        }
       }, heartbeatSec * 1000);
       timer.unref();
       ws.on('close', () => clearInterval(timer));
@@ -758,4 +1008,4 @@ function createWispHandler({ config, logger, acl }) {
   return { handleUpgrade, wss, gateway };
 }
 
-module.exports = { createWispHandler };
+module.exports = { createWispHandler, Session, Stream };

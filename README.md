@@ -1,0 +1,214 @@
+# FN Connect Tunnel
+
+通过飞牛 FN Connect 的 HTTPS/WSS 入口，把外网客户端接入家中局域网的三端隧道方案：
+
+- `linux/`：Linux 网关（Node.js），部署在飞牛 NAS 的 Docker 中，负责鉴权、ACL 校验和流复用。
+- `windows/`：Windows 客户端（Node.js 核心 + 本地控制页 + WebView2 登录窗口 + Wintun 虚拟网卡）。
+- `android/`：Android 客户端（Flutter + VpnService 虚拟网卡）。
+
+三端共用 [`docs/PROTOCOL.md`](docs/PROTOCOL.md) 的二进制 WebSocket 隧道协议。
+
+---
+
+## 新手教程
+
+按下面四步完成配置。Windows 与 Android 的操作入口名称略有差异，均已分别标注。
+
+Android 与 Windows 客户端都提供左侧菜单，顶部有菜单展开/收起按钮，菜单顺序依次为「状态」「FN Connect 登录」「网关连接」「代理与转发」「新手教程」。Android 端默认完全收起隐藏左侧菜单，点击菜单按钮后以抽屉浮层展开，选择页面后自动收起；Windows 端左侧为可折叠/展开的侧栏。修改后的配置会自动保存并生效，没有逐页保存按钮。
+
+> **重要：网关容器的名称必须保持为 `fn-tunnel-gateway`。**
+> 不要用 `docker rename` 修改容器名，也不要修改 `linux/compose.yaml` 中的 `container_name`。
+> 客户端登录后会自动打开飞牛 Docker、识别名为 `fn-tunnel-gateway` 的容器并读取其「快捷访问」入口；
+> 容器改名后自动识别会失败，只能手工填写网关入口地址。
+
+### 第一步：部署网关并获取隧道入口
+
+先按下文「部署教程」在飞牛 NAS（fnOS）的 Docker 中部署 `linux/` 网关，并保持容器名为 `fn-tunnel-gateway`。客户端登录成功后会自动获取该网关的 FN Connect 入口；如需手工填写，入口地址的获取规则是：
+
+```text
+wss://<Docker 容器 ID>-0.<FN ID>.5ddd.com
+```
+
+即：Docker 容器 ID 后面加上 `-0`，再拼接已设置的 FN ID 域名。
+
+示例（Docker 容器 ID 为 `abcdef123456`，FN ID 为 `example-fn-id`）：
+
+```text
+wss://abcdef123456-0.example-fn-id.5ddd.com
+```
+
+> 也可以在外网直接打开飞牛网页，点击对应的 FN Connect 入口获取 FN 地址。
+
+- **Windows**：通常登录后会自动回填「网关连接」→「隧道入口」；也可打开「网关连接」→「隧道入口」手工填入上面的 `wss://...` 地址，获取到的 `http://` / `https://` 地址会自动转换为 `ws://` / `wss://`（登录页地址保持不变）。修改后会自动保存并生效。
+- **Android**：通常登录后会自动获取并填入「网关连接」页的网关入口地址，`http://` / `https://` 地址会自动转换为 `ws://` / `wss://`（登录页地址保持不变）。所有修改都会自动保存并生效，没有逐页保存按钮。
+- 路径保持默认的 `/wisp/` 即可。
+
+### 第二步：填写登录页地址与设备令牌
+
+登录页地址是飞牛的默认登录地址，也就是 FN 设置的地址：
+
+```text
+https://5ddd.com/<FN ID>
+```
+
+示例：
+
+```text
+https://5ddd.com/example-fn-id
+```
+
+设备令牌默认使用仓库内置的公开示例令牌 `fn-tunnel-demo-token`（对应 `linux/config/config.example.json` 的默认设备令牌），三端开箱演示可用；若你的网关已改用私有令牌，请按部署教程从 `config.example.json` 创建 `config.json`、生成长随机令牌，并把同一设备令牌填写到对应客户端。
+
+登录页地址在使用过程中保持不变；登录后自动发现的网关入口只会更新 `entryUrl`（Windows `loginBridge.url` / `approvedOrigin` 不会被改写）。
+
+- **Windows**：打开左侧「FN Connect 登录」，在「飞牛登录页地址」与「设备令牌」中完成配置；修改后会自动保存，没有逐页保存按钮。
+- **Android**：打开左侧「FN Connect 登录」→「登录设置」填写「登录页地址」，并在「FN Connect 登录」→「设备令牌」核对设备令牌；修改后会自动保存，没有逐页保存按钮。
+
+### 第三步：打开飞牛登录页并确认连接
+
+- **Windows**：打开「FN Connect 登录」→ 点击「打开飞牛登录页」，在弹窗中完成飞牛账号登录。登录成功后客户端会自动打开飞牛 Docker 中的 `fn-tunnel-gateway` 容器，通过「快捷访问」获取网关入口并自动回填「网关连接」→「隧道入口」（HTTPS 入口自动转为 `wss://`，自动保存生效），随后访问入口站点保存 Cookie 并自动关闭登录窗口，自动连接网关并跳到「状态」页。若超时未自动关闭，可手动打开该容器的「快捷访问」。隧道显示「已连接」即正常；若设备令牌被网关以 403 拒绝，客户端不会使用内置公共令牌回退，请重新完成 FN Connect 登录或在「FN Connect 登录」中核对该设备的令牌。
+- **Android**：打开「FN Connect 登录」→ 点击「打开飞牛登录页」完成网页登录，成功后不要立即关闭网页。客户端会自动打开飞牛 Docker 中的 `fn-tunnel-gateway` 容器，通过「快捷访问」获取网关地址并自动填入「网关连接」；获取到的 HTTPS 地址会自动转换为 `wss://`，随后自动访问入口站点保存登录 Cookie，完成后自动关闭网页并跳转到「状态」页面、自动连接网关。隧道状态显示 `READY` 即连接正常。若提示 403，请重新打开登录页完成登录，或核对登录状态与设备令牌。
+
+> 登录完成后的自动连接同样受内网检测约束：若检测到设备与网关处于同一内网（或分流路由与本机网段重叠），自动连接会被拦截并提示「已经在内网，不能启动隧道服务」。
+
+### 第四步：启动虚拟网卡并设置路由网段
+
+只把你需要走隧道的内网网段写进路由列表，其余流量不受影响。客户端的「虚拟网卡开关」同时控制隧道网关与虚拟网卡：开启时自动连接隧道网关并启动虚拟网卡，关闭时自动停止虚拟网卡并断开隧道网关，没有单独的「连接/断开」隧道网关按钮。两个客户端启动时默认不自动连接、也不自动启动隧道或虚拟网卡，由该主开关触发。
+
+- **Windows**：打开「状态」→「虚拟网卡服务」，在「路由网段」中填写需要的网段（例如 `192.168.1.0/24`），修改后会自动保存；然后点击大号「虚拟网卡开关」开启。首次启动 TUN 会弹出一次管理员权限确认（UAC），用于安装常驻服务；之后开启/关闭不再提权。
+- **Android**：在「状态」页的「虚拟网卡（TUN）」中填写分流路由（CIDR，逗号分隔，例如 `192.168.1.0/24`），然后点击「虚拟网卡开关」并授予系统 VPN 权限。路由修改会自动保存，重启应用后仍保留；当前 Android 端仅转发 TCP。
+
+> **内网检测**：客户端检测到网关入口位于当前局域网同一网段，或分流路由与本机局域网网段重叠时，会拒绝启动隧道并提示固定文案「已经在内网，不能启动隧道服务」（可带括号详情）；登录完成后的自动连接同样会被拦截，不能绕过。
+
+---
+
+## 部署教程
+
+### 一、部署 Linux 网关（飞牛 NAS Docker）
+
+1. 准备配置：公开克隆不包含可直接启动的 `linux/config/config.json`（该文件含私有令牌并被 `.gitignore` 忽略）。请从模板创建配置；模板内置公开示例令牌 `fn-tunnel-demo-token`，生产部署请为每个客户端生成独立随机令牌并同步到客户端：
+
+```bash
+cd linux
+cp config/config.example.json config/config.json
+node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+```
+
+配置模板默认值：
+
+- `listen`：`0.0.0.0:18081`
+- `path`：`/wisp/`
+- `authorization.required`：`true`
+- `authorization.devices[]`：模板包含一个公开演示设备 `dev-demo-01`（令牌 `fn-tunnel-demo-token`，与两个客户端默认值一致，开箱演示时两端都以该设备接入）；网关禁止多设备共用同一令牌，生产复制后必须为每台设备生成独立随机令牌并同步到对应客户端
+- `policy.allowed_targets[]`：模板对内网网段（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）的全部 TCP 与 UDP 端口放行（`tcp_ports`/`udp_ports` 均为 `"all"`；生产建议按需收紧）
+- `policy.allow_unsafe_targets`：`false`（除非明确需要访问回环/链路本地地址）
+
+2. 构建并启动容器（在 NAS 上执行；先按上一步创建并编辑 `config/config.json`）：
+
+```bash
+docker build -t fn-tunnel-gateway:1.0.0 .
+NAS_LAN_IP=192.168.1.10 docker compose up -d --build
+```
+
+PowerShell 写法：
+
+```powershell
+$env:NAS_LAN_IP = '192.168.1.10'
+docker compose up -d --build
+```
+
+`compose.yaml` 默认把容器名固定为 `fn-tunnel-gateway`，监听在 `${NAS_LAN_IP:-127.0.0.1}:18081`，挂载宿主机 `./config:/app/config:ro`，并以只读根目录、`cap_drop: ALL`、`no-new-privileges` 运行。示例中的 `192.168.1.10` 请替换为你的 NAS 局域网 IP；镜像只包含 `config.example.json`，不会打包真实令牌。
+
+> **不要修改容器名。** `compose.yaml` 的 `container_name` 必须保持 `fn-tunnel-gateway`；使用 `docker run` 时 `--name` 也必须是 `fn-tunnel-gateway`，部署后不要执行 `docker rename`。Windows / Android 客户端登录后依赖这个固定名称在飞牛 Docker 中自动识别网关容器，改名会导致自动获取网关地址失败。
+
+3. 在飞牛 FN Connect 中为网关配置映射，目标指向 NAS 的 `18081` 端口；TLS 由 FN Connect 入口终止，不要把 `18081` 明文暴露到公网。映射后客户端登录会自动获取 `wss://<Docker 容器 ID>-0.<FN ID>.5ddd.com` 入口（容器名必须保持 `fn-tunnel-gateway`）。
+
+4. 验证网关健康状态：
+
+```bash
+curl http://192.168.1.10:18081/healthz   # 期望 {"status":"ok"}
+curl http://192.168.1.10:18081/readyz    # 期望 {"status":"ready"}
+```
+
+查看日志：
+
+```bash
+docker logs --tail 50 fn-tunnel-gateway
+```
+
+更详细的字段说明与联调记录见 [`linux/README.md`](linux/README.md) 和 [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)。
+
+### 二、Windows 客户端
+
+**直接使用安装包**：
+
+- 产物位于 `windows/dist/FNConnectTunnel-Setup-<版本>.exe`，按当前用户安装到 `%LOCALAPPDATA%\FNTunnel`，无需管理员权限；首次开启虚拟网卡（TUN）时再弹出一次 UAC 安装常驻服务，之后不再提权。
+- 安装包自带 `node.exe`、`ws`、`hev-socks5-tunnel`、`wintun.dll`、`FNTunnel.exe` 启动器、`TunHost.exe` 与登录助手，目标机器不需要另装 Node.js。
+
+**从源码构建安装包**（需要 Node.js >= 20）：
+
+```powershell
+cd windows
+npm install
+powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1 -Version 1.0.0
+```
+
+**从源码直接运行**：
+
+```powershell
+cd windows
+npm install
+copy config.example.json config.json
+# 编辑 config.json，填写网关为该 Windows 设备登记的 token；也可用环境变量覆盖：
+# $env:FN_TUNNEL_TOKEN = "<设备令牌>"
+node src/main.js --config config.json
+```
+
+本地控制页地址为 `http://127.0.0.1:18090/`。也可以双击 `windows/start.bat`。配置字段与登录桥说明见 [`windows/README.md`](windows/README.md)。
+
+### 三、Android 客户端
+
+普通用户可直接在 GitHub Releases 的 `v1.0.0` 资产中下载已签名 APK 安装；首次启动按提示授予 VPN 权限，并填写自己网关的登录页、入口和设备令牌。
+
+从源码构建需要 Flutter SDK 与 Android SDK：
+
+```powershell
+cd android
+flutter pub get
+flutter run          # 调试运行
+flutter build apk --debug
+```
+
+Debug APK 输出位置：`android/build/app/outputs/flutter-apk/app-debug.apk`。Release 签名构建需要本机 `android/android/key.properties` 与 keystore，这些文件不随仓库提供；公开仓库不包含签名密钥。安装后按前文「新手教程」配置。详细说明见 [`android/README.md`](android/README.md)。
+
+### 四、测试与验证
+
+```powershell
+# Linux 网关
+cd linux; npm install; npm test
+
+# Windows 客户端（含针对真实 Linux 网关的端到端测试）
+cd windows; npm install; npm test
+
+# Android 客户端（e2e 需要 PATH 中有 node 且 linux/node_modules/ws 存在）
+cd android; flutter analyze; flutter test -j 1 -r expanded
+```
+
+---
+
+## 文档索引
+
+- [`docs/PROTOCOL.md`](docs/PROTOCOL.md)：三端共用的二进制隧道协议与流控模型
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)：整体架构与安全边界
+- [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)：NAS 网关部署与联调实测记录
+- [`linux/README.md`](linux/README.md)：Linux 网关配置、ACL、Docker 与运维
+- [`windows/README.md`](windows/README.md)：Windows 客户端、登录桥、TUN 与安装包
+- [`android/README.md`](android/README.md)：Android 客户端功能、配置与构建
+
+## 安全注意事项
+
+- `linux/config/config.json`、`windows/config.json`、Android `key.properties`、keystore、登录 Cookie 和真实设备令牌都是本地私有文件，不要提交到仓库或粘贴到公开文档；仓库只提供 `config.example.json` 模板。`fn-tunnel-demo-token` 是仅供演示的公开示例令牌，不能当作生产凭据；实际部署应生成独立随机令牌并同步客户端。若生产网关曾使用与公开示例相同或旧的共享令牌，应视为已泄露并重新生成独立随机令牌。
+- Windows 安装包中的登录助手使用 Windows DPAPI（当前用户）保存令牌与登录 Cookie；令牌不会写入日志或回显到页面。
+- Android 端将登录 Cookie 保存在应用私有的 `shared_preferences` 中，并在隧道握手中发送；设备令牌同样不写入日志。
+- 客户端对外连接必须使用 `wss://`（`ws://` 仅用于受信任的局域网调试）；网关的 TLS 由 FN Connect 入口终止。
+- 虚拟网卡只应写入需要走隧道的内网网段，避免把客户端自身到网关的连接卷入隧道。

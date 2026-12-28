@@ -1,16 +1,28 @@
 #!/usr/bin/env node
 'use strict';
 
-const { loadConfig, configPathFromArgs } = require('./config');
+const {
+  loadConfig,
+  configPathFromArgs,
+} = require('./config');
 const { Logger } = require('./logger');
 const { TunnelClient } = require('./tunnelClient');
-const { createSocks5Server } = require('./socks5');
-const { createPortForward } = require('./portForward');
-const { TunService } = require('./tun');
+const { Forwarders } = require('./forwarders');
+const { TunService, TunHostService, TUN_HOST_PORT } = require('./tun');
 const { createControlServer } = require('./ui/server');
 const { LoginBridge } = require('./loginBridge');
+const { checkGatewayLanOnHost, gatewayLanMessage } = require('./lanGuard');
+const { connectionErrorText, hasChinese } = require('./error_text');
 const path = require('node:path');
 const os = require('node:os');
+
+async function gatewayLanMessageForConfig(config) {
+  const check = await checkGatewayLanOnHost({
+    entryUrl: config.entryUrl,
+    routes: (config.tun && config.tun.routes) || [],
+  });
+  return gatewayLanMessage(check);
+}
 
 function loginDefaults(config) {
   let origin = '';
@@ -24,6 +36,7 @@ function loginDefaults(config) {
     approvedOrigin: config.loginBridge.approvedOrigin || origin,
     helper: config.loginBridge.helper || path.join(__dirname, '..', 'bin', 'WebViewLogin.exe'),
     tokenFile: config.loginBridge.tokenFile || path.join(localAppData, 'FNTunnel', 'device-token.bin'),
+    cookieFile: config.loginBridge.cookieFile || path.join(localAppData, 'FNTunnel', 'session-cookies.bin'),
   };
 }
 
@@ -31,6 +44,26 @@ async function main() {
   const configPath = configPathFromArgs(process.argv);
   const config = loadConfig(configPath);
   const log = new Logger(config.logging.level || 'info');
+  log.info('app.config', {
+    entry: config.entryUrl,
+    path: config.path,
+    hasToken: Boolean(config.deviceToken),
+    socks5: `${config.socks5.host}:${config.socks5.port}`,
+    portForwards: (config.portForwards || []).length,
+    tun: {
+      enabled: config.tun.enabled,
+      mode: config.tun.mode || 'host',
+      autoStart: config.tun.autoStart !== false,
+      name: config.tun.name,
+      ipv4: config.tun.ipv4,
+      routes: config.tun.routes || [],
+      logLevel: config.tun.logLevel || 'info',
+    },
+    limits: {
+      heartbeatMs: config.limits.heartbeatMs,
+      connectTimeoutMs: config.limits.connectTimeoutMs,
+    },
+  });
 
   const client = new TunnelClient({
     entryUrl: config.entryUrl,
@@ -39,6 +72,7 @@ async function main() {
     insecure: config.insecure,
     limits: {
       connectTimeoutMs: config.limits.connectTimeoutMs,
+      openTimeoutMs: config.limits.openTimeoutMs,
       heartbeatMs: config.limits.heartbeatMs,
       streamQueueBytes: config.limits.streamQueueBytes,
       maxUdpDatagramBytes: config.limits.maxUdpDatagramBytes,
@@ -47,16 +81,26 @@ async function main() {
     log,
   });
 
-  client.on('state', ({ state, err }) => log.info('client.state', { state, err }));
-  client.on('error', (err) => log.warn('client.error', { error: err.message }));
+  let lastError = null;
+  client.on('state', ({ state, err }) => {
+    if (state === 'READY' || state === 'CONNECTING' || state === 'DISCONNECTED') lastError = null;
+    if (err) lastError = hasChinese(err) ? String(err) : connectionErrorText(err);
+    log.info('client.state', { state, err, gatewayReady: client.gatewayReady });
+  });
+  client.on('error', (err) => {
+    lastError = connectionErrorText(err);
+    log.warn('client.error', { entry: config.entryUrl, error: err.message });
+  });
 
   const loginOpts = loginDefaults(config);
   const login = new LoginBridge({
     helperPath: loginOpts.helper,
     tokenFile: loginOpts.tokenFile,
+    cookieFile: loginOpts.cookieFile,
     url: loginOpts.url,
     approvedOrigin: loginOpts.approvedOrigin,
     enabled: config.loginBridge.enabled,
+    beforeConnect: () => gatewayLanMessageForConfig(config),
     client,
     log,
   });
@@ -64,6 +108,15 @@ async function main() {
     const saved = login.loadSavedToken();
     if (saved) client.setToken(saved);
   }
+  if (!client.cookie) {
+    const savedCookie = login.loadSavedCookies();
+    if (savedCookie) client.setCookie(savedCookie);
+  }
+  log.info('client.auth', {
+    entry: config.entryUrl,
+    hasToken: Boolean(client.token),
+    hasCookie: Boolean(client.cookie),
+  });
 
   const cleanup = [];
   const failures = [];
@@ -72,36 +125,22 @@ async function main() {
     log.error('component.listen_failed', { component, error: err.message });
   };
 
-  let socks = null;
-  if (config.socks5.enabled) {
-    try {
-      socks = createSocks5Server({ listen: config.socks5, client, log });
-      await socks.listen();
-      cleanup.push(() => socks.close());
-    } catch (err) {
-      socks = null;
-      fail('socks5', err);
-    }
-  }
-
-  for (const fwd of config.portForwards) {
-    const label = `portForward ${fwd.listen.host}:${fwd.listen.port}`;
-    try {
-      const pf = createPortForward({ listen: fwd.listen, target: fwd.target, client, log });
-      await pf.listen();
-      cleanup.push(() => pf.close());
-    } catch (err) {
-      fail(label, err);
-    }
-  }
+  const forwarders = new Forwarders({ client, log });
+  cleanup.push(() => forwarders.close());
+  const initialForwards = await forwarders.apply({
+    socks5: config.socks5,
+    portForwards: config.portForwards,
+  });
+  for (const f of initialForwards.failures) fail(f.component, new Error(f.error));
 
   let tun = null;
-  if (config.tun.enabled) {
-    if (!socks) {
-      log.warn('tun.disabled', { reason: 'socks5 must be listening for TUN' });
-    } else {
-      let entryHost = '';
-      try { entryHost = new URL(config.entryUrl).hostname; } catch {}
+  if (!forwarders.running) {
+    log.warn('tun.unavailable', { reason: 'socks5 must be listening for TUN' });
+  } else {
+    let entryHost = '';
+    try { entryHost = new URL(config.entryUrl).hostname; } catch {}
+    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    if (config.tun.mode === 'direct') {
       tun = new TunService({
         config: config.tun,
         socks: config.socks5,
@@ -109,18 +148,41 @@ async function main() {
         entryHost,
       });
       cleanup.push(() => tun.stop());
-      try {
-        await tun.start();
-      } catch (err) {
-        // TUN is optional: SOCKS5 and port forwards keep working without it.
-        log.warn('tun.start_failed', { error: err.message });
-      }
+    } else {
+      tun = new TunHostService({
+        config: config.tun,
+        socks: config.socks5,
+        log,
+        entryHost,
+        tokenFile: path.join(localAppData, 'FNTunnel', 'tun-host-token.bin'),
+        port: config.tun.hostPort || TUN_HOST_PORT,
+      });
+      cleanup.push(() => tun.stop());
     }
+  }
+
+  if (tun) {
+    let lastHealth = '';
+    const healthTimer = setInterval(async () => {
+      let st;
+      try {
+        st = typeof tun.refresh === 'function' ? await tun.refresh() : tun.status;
+      } catch (err) {
+        st = { running: false, error: err.message };
+      }
+      const key = JSON.stringify(st);
+      if (key !== lastHealth) {
+        lastHealth = key;
+        log.info('tun.health', st);
+      }
+    }, 10000);
+    if (healthTimer.unref) healthTimer.unref();
+    cleanup.push(() => clearInterval(healthTimer));
   }
 
   let control = null;
   try {
-    control = createControlServer({ listen: config.controlUi, config, client, log, tun, failures, login });
+    control = createControlServer({ listen: config.controlUi, config, configPath, client, log, tun, failures, login, forwarders, getLastError: () => lastError });
     await control.listen();
     cleanup.push(() => control.close());
   } catch (err) {
@@ -133,7 +195,6 @@ async function main() {
     process.exit(1);
   }
 
-  client.connect();
   cleanup.push(() => login.close());
 
   const shutdown = async (signal) => {

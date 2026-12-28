@@ -1,5 +1,7 @@
-# Compiles the native WebView2 login bridge with the in-box .NET Framework
-# C# compiler. The WebView2 SDK is fetched by fetch-deps.ps1 if missing.
+# Compiles the native helpers with the in-box .NET Framework C# compiler:
+#   WebViewLogin.exe - WebView2 login bridge
+#   FNTunnel.exe     - windowless launcher for the Node client
+# The WebView2 SDK is fetched by fetch-deps.ps1 if missing.
 
 [CmdletBinding()]
 param()
@@ -34,3 +36,26 @@ if (-not (Test-Path -LiteralPath $out)) { throw "compiler produced no output: $o
 
 Copy-Item -LiteralPath $loader -Destination (Join-Path $bin 'WebView2Loader.dll') -Force
 Write-Host "built $out"
+
+# Windowed launcher: hosts the control UI in WebView2 (browser fallback).
+$launcherSource = Join-Path $root 'native\Launcher\Program.cs'
+$launcherOut = Join-Path $bin 'FNTunnel.exe'
+& $csc /nologo /target:winexe /platform:anycpu /codepage:65001 /out:$launcherOut `
+    /r:System.dll /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll `
+    /r:$core /r:$winforms $launcherSource
+if ($LASTEXITCODE -ne 0) { throw "csc failed for launcher with exit code $LASTEXITCODE" }
+if (-not (Test-Path -LiteralPath $launcherOut)) { throw "compiler produced no output: $launcherOut" }
+Copy-Item -LiteralPath $core -Destination $bin -Force
+Copy-Item -LiteralPath $winforms -Destination $bin -Force
+Copy-Item -LiteralPath $loader -Destination $bin -Force
+Write-Host "built $launcherOut"
+
+# Privileged TUN host: installed once as a Windows service (one UAC prompt),
+# then the unprivileged client drives it over loopback TCP.
+$tunHostSource = Join-Path $root 'native\TunHost\Program.cs'
+$tunHostOut = Join-Path $bin 'TunHost.exe'
+& $csc /nologo /target:exe /platform:anycpu /codepage:65001 /out:$tunHostOut `
+    /r:System.dll /r:System.Core.dll /r:System.ServiceProcess.dll /r:System.Web.Extensions.dll $tunHostSource
+if ($LASTEXITCODE -ne 0) { throw "csc failed for TunHost with exit code $LASTEXITCODE" }
+if (-not (Test-Path -LiteralPath $tunHostOut)) { throw "compiler produced no output: $tunHostOut" }
+Write-Host "built $tunHostOut"

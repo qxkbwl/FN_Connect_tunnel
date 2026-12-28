@@ -29,6 +29,13 @@ class UdpAssociation {
     this.queue = [];
     this.queued = 0;
     this.pumping = false;
+    // Outbound (gateway -> client) window, driven by client CREDIT frames.
+    this.clientCredit = this.limits.stream_queue_bytes;
+    this.inboundCreditRemaining = this.limits.stream_queue_bytes;
+    this.inboundCreditPending = 0;
+    this.inboundCreditScheduled = false;
+    this.inboundCreditTimer = null;
+    this.logSuppressed = new Map();
     this.released = false;
     this.aborted = false;
     this.sentClose = false;
@@ -79,11 +86,21 @@ class UdpAssociation {
       this.log.warn('data.sequence_mismatch', { expected: this.seqInExpected, received: seq });
       return;
     }
+    if (bytes.length > this.inboundCreditRemaining) {
+      this.dropped += 1;
+      this.log.warn('udp.credit_exceeded', {
+        bytes: bytes.length,
+        remaining: this.inboundCreditRemaining,
+      });
+      this.abort('FLOW_CONTROL');
+      return;
+    }
     this.seqInExpected = (this.seqInExpected + 1) >>> 0;
+    this.inboundCreditRemaining -= bytes.length;
     this.txBytes += bytes.length;
     this.session.txBytes += bytes.length;
     this._touch();
-    this.session.send(protocol.encodeCredit({ streamId: this.streamId, bytes: bytes.length }));
+    this._creditInbound(bytes.length);
 
     let target;
     try {
@@ -96,12 +113,12 @@ class UdpAssociation {
     if (payload.length === 0) return;
     if (payload.length > this.limits.max_udp_payload_bytes) {
       this.dropped += 1;
-      this.log.warn('udp.oversize', { bytes: payload.length });
+      this._warnThrottled('oversize', 'udp.oversize', { bytes: payload.length });
       return;
     }
     if (this.pendingResolves >= MAX_PENDING_RESOLVES) {
       this.dropped += 1;
-      this.log.warn('udp.resolve_busy', { pending: this.pendingResolves });
+      this._warnThrottled('resolve_busy', 'udp.resolve_busy', { pending: this.pendingResolves });
       return;
     }
     this.pendingResolves += 1;
@@ -112,15 +129,19 @@ class UdpAssociation {
         const family = ip.includes(':') ? 6 : 4;
         const socket = this._socketFor(family);
         socket.send(payload, target.port, ip, (err) => {
+          if (this.released || this.aborted) return;
           if (err) {
             this.dropped += 1;
-            this.log.warn('udp.send_failed', { errorCode: err.code || 'UDP_SEND_ERROR' });
+            this._warnThrottled('send_failed', 'udp.send_failed', {
+              errorCode: err.code || 'UDP_SEND_ERROR',
+            });
           }
         });
       })
       .catch((err) => {
+        if (this.released || this.aborted) return;
         this.dropped += 1;
-        this.log.warn('udp.target_rejected', {
+        this._warnThrottled('target_rejected', 'udp.target_rejected', {
           target: String(target.host),
           port: target.port,
           detail: err.detail || err.code || 'RESOLVE_FAILED',
@@ -129,6 +150,44 @@ class UdpAssociation {
       .finally(() => {
         this.pendingResolves -= 1;
       });
+  }
+
+  // Batch client -> gateway credit per event-loop turn instead of one CREDIT
+  // frame per datagram.
+  _creditInbound(bytes) {
+    if (this.released || this.aborted || !(bytes > 0)) return;
+    this.inboundCreditPending += bytes;
+    if (this.inboundCreditScheduled) return;
+    this.inboundCreditScheduled = true;
+    this.inboundCreditTimer = setImmediate(() => {
+      this.inboundCreditTimer = null;
+      this.inboundCreditScheduled = false;
+      if (this.released || this.aborted) return;
+      const n = this.inboundCreditPending;
+      this.inboundCreditPending = 0;
+      if (n > 0) {
+        this.inboundCreditRemaining = Math.min(
+          this.limits.stream_queue_bytes,
+          this.inboundCreditRemaining + n,
+        );
+        this.session.send(protocol.encodeCredit({ streamId: this.streamId, bytes: n }));
+      }
+    });
+    if (this.inboundCreditTimer.unref) this.inboundCreditTimer.unref();
+  }
+
+  // Datagram-level rejections can fire per packet; aggregate repeats so a
+  // chatty LAN host (mDNS, SSDP, blocked targets) cannot flood the log.
+  _warnThrottled(key, event, fields, windowMs = 30000) {
+    const now = Date.now();
+    const rec = this.logSuppressed.get(key);
+    if (rec && now - rec.start < windowMs) {
+      rec.suppressed += 1;
+      return;
+    }
+    const suppressed = rec ? rec.suppressed : 0;
+    this.logSuppressed.set(key, { start: now, suppressed: 0 });
+    this.log.warn(event, suppressed > 0 ? { ...fields, suppressed } : fields);
   }
 
   onClientFin() {
@@ -170,7 +229,13 @@ class UdpAssociation {
       this.log.warn('udp.socket_error', { errorCode: err.code || 'UDP_ERROR' });
       this.abort('UDP_SOCKET_ERROR');
     });
-    socket.bind(0);
+    try {
+      socket.bind(0);
+    } catch (err) {
+      socket.removeAllListeners();
+      try { socket.close(); } catch {}
+      throw err;
+    }
     this.sockets.set(type, socket);
     return socket;
   }
@@ -183,11 +248,6 @@ class UdpAssociation {
       this.log.debug('udp.unmatched_reply', { source: `${rinfo.address}:${rinfo.port}` });
       return;
     }
-    if (this.queued > this.limits.stream_queue_bytes) {
-      this.dropped += 1;
-      this.log.warn('udp.queue_full', { queued: this.queued });
-      return;
-    }
     let header;
     try {
       header = protocol.encodeAddress({ host: rinfo.address, port: rinfo.port });
@@ -195,52 +255,83 @@ class UdpAssociation {
       this.log.warn('udp.bad_reply_address', { error: err.message });
       return;
     }
+    const payloadBytes = header.length + msg.length;
+    if (
+      this.queued + payloadBytes > this.limits.stream_queue_bytes ||
+      this.session.queuedTotal + payloadBytes > this.limits.device_queue_bytes
+    ) {
+      this.dropped += 1;
+      this._warnThrottled('queue_full', 'udp.queue_full', { queued: this.queued });
+      return;
+    }
     const payload = Buffer.concat([header, msg]);
-    const frame = protocol.encodeData({ streamId: this.streamId, seq: this.seqOut, bytes: payload });
-    this.seqOut = (this.seqOut + 1) >>> 0;
     this.rxBytes += payload.length;
     this.session.rxBytes += payload.length;
     this._touch();
-    this.enqueue(frame, payload.length);
+    this.enqueue(payload);
+  }
+
+  onClientCredit(bytes) {
+    if (this.released || this.aborted || !(bytes > 0)) return;
+    this.clientCredit = Math.min(this.limits.stream_queue_bytes, this.clientCredit + bytes);
+    this.pump();
   }
 
   // ---- outbound queue --------------------------------------------------
 
-  enqueue(frame, bytes) {
-    if (this.aborted) return;
-    this.queue.push({ frame, bytes });
-    this.queued += bytes;
-    this.session.queuedTotal += bytes;
+  enqueue(payload) {
+    if (this.aborted || this.released) return;
+    this.queue.push({ payload, bytes: payload.length });
+    this.queued += payload.length;
+    this.session.queuedTotal += payload.length;
     this.pump();
   }
 
   pump() {
-    if (this.pumping || this.aborted) return;
+    if (this.pumping || this.aborted || this.released) return;
     this.pumping = true;
-    const step = () => {
-      if (this.aborted) {
-        this.pumping = false;
-        return;
-      }
-      const item = this.queue.shift();
-      if (!item) {
-        this.pumping = false;
-        return;
-      }
-      this.ws.send(item.frame, { binary: true }, (err) => {
-        if (!this.aborted) {
-          this.queued -= item.bytes;
-          this.session.queuedTotal -= item.bytes;
-        }
-        if (err) {
-          this.abort('WS_SEND_ERROR');
-          return;
-        }
-        if (this.aborted) return;
-        step();
+    while (!this.aborted && !this.released) {
+      const item = this.queue[0];
+      if (!item) break;
+      // A datagram is never split across DATA frames: wait for a full window.
+      if (this.clientCredit < item.bytes) break;
+      this.queue.shift();
+      this.clientCredit -= item.bytes;
+      const frame = protocol.encodeData({
+        streamId: this.streamId,
+        seq: this.seqOut,
+        bytes: item.payload,
       });
-    };
-    step();
+      this.seqOut = (this.seqOut + 1) >>> 0;
+      this._sendFrame(frame, item.bytes);
+      if (this.aborted) break;
+    }
+    this.pumping = false;
+  }
+
+  _sendFrame(frame, bytes) {
+    if (this.aborted || this.released) return;
+    if (this.ws.readyState !== 1) {
+      this.abort('WS_CLOSED');
+      return;
+    }
+    let threw = false;
+    try {
+      this.ws.send(frame, { binary: true }, (err) => {
+        if (!this.aborted && !this.released) {
+          this.queued = Math.max(0, this.queued - bytes);
+          const before = this.session.queuedTotal;
+          this.session.queuedTotal = Math.max(0, before - bytes);
+          if (typeof this.session.notifyQueuedTotalDecreased === 'function') {
+            this.session.notifyQueuedTotalDecreased(before);
+          }
+        }
+        if (err) this.abort('WS_SEND_ERROR');
+      });
+    } catch {
+      threw = true;
+    }
+    if (threw) this.abort('WS_SEND_ERROR');
   }
 
   // ---- lifecycle -------------------------------------------------------
@@ -255,10 +346,12 @@ class UdpAssociation {
   }
 
   _closeSockets() {
-    for (const socket of this.sockets.values()) {
-      try { socket.close(); } catch {}
-    }
+    const sockets = [...this.sockets.values()];
     this.sockets.clear();
+    for (const socket of sockets) {
+      try { socket.close(); } catch {}
+      socket.removeAllListeners();
+    }
   }
 
   abort(reason) {
@@ -267,9 +360,19 @@ class UdpAssociation {
     this.closeReason = reason;
     clearTimeout(this.idleTimer);
     this.idleTimer = null;
-    this.session.queuedTotal -= this.queued;
+    if (this.inboundCreditTimer) {
+      clearImmediate(this.inboundCreditTimer);
+      this.inboundCreditTimer = null;
+    }
+    this.inboundCreditScheduled = false;
+    this.inboundCreditPending = 0;
+    const before = this.session.queuedTotal;
+    this.session.queuedTotal = Math.max(0, before - this.queued);
     this.queued = 0;
     this.queue = [];
+    this.targets.clear();
+    this.dnsCache.clear();
+    this.logSuppressed.clear();
     this.session.send(protocol.encodeClose({ streamId: this.streamId, reason }));
     this._closeSockets();
     if (!this.released) {
@@ -283,6 +386,9 @@ class UdpAssociation {
         rxBytes: this.rxBytes,
         dropped: this.dropped,
       });
+    }
+    if (typeof this.session.notifyQueuedTotalDecreased === 'function') {
+      this.session.notifyQueuedTotalDecreased(before);
     }
   }
 }
