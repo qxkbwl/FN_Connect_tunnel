@@ -42,7 +42,7 @@ $launcherSource = Join-Path $root 'native\Launcher\Program.cs'
 $launcherOut = Join-Path $bin 'FNTunnel.exe'
 & $csc /nologo /target:winexe /platform:anycpu /codepage:65001 /out:$launcherOut `
     /r:System.dll /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll `
-    /r:$core /r:$winforms $launcherSource
+    $launcherSource
 if ($LASTEXITCODE -ne 0) { throw "csc failed for launcher with exit code $LASTEXITCODE" }
 if (-not (Test-Path -LiteralPath $launcherOut)) { throw "compiler produced no output: $launcherOut" }
 Copy-Item -LiteralPath $core -Destination $bin -Force

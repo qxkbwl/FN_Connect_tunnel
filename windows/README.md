@@ -25,7 +25,7 @@ windows/
     ui/server.js    本地控制页 HTTP 服务
   native/WebViewLogin/Program.cs  WebView2 登录窗口(内嵌浏览器 + 受限消息桥)
   native/TunHost/Program.cs       FNTunnelTun 常驻服务(提权创建 Wintun 网卡与路由)
-  native/Launcher/Program.cs      FNTunnel.exe 无控制台启动器
+  native/Launcher/Program.cs      FNTunnel.exe 托盘启动器(后台驻留;浏览器管理;开机自启/退出)
   public/index.html 控制页
   scripts/          fetch-deps / build-native / build-installer
   installer/        Inno Setup 脚本
@@ -143,7 +143,10 @@ powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 
 `fetch-deps.ps1` 从 NuGet 拉取固定版本的 WebView2 SDK 与 Inno Setup 编译器(写入 `vendor/`,已被 gitignore)。
-安装包自带 `node.exe`、`ws`、`hev-socks5-tunnel`、`wintun.dll`、`FNTunnel.exe` 启动器、`TunHost.exe` 与登录助手,目标机不需要另装 Node.js。
+安装包自带 `node.exe`、`ws`、`hev-socks5-tunnel`、`wintun.dll`、`FNTunnel.exe` 托盘启动器、`TunHost.exe` 与登录助手,目标机不需要另装 Node.js。
+
+安装后从开始菜单或桌面快捷方式启动的是 `bin\FNTunnel.exe` 托盘程序(无控制台黑窗),客户端在后台运行并在通知区域显示图标:双击图标或右键「打开管理页面」用默认浏览器打开 `http://127.0.0.1:18090/`,配置与管理都在网页完成;右键菜单可切换「开机自动启动」和「退出」。关闭浏览器页面不会停止客户端,只有托盘「退出」才会结束 node 进程树。开机自启写入当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `FNTunnel` 值(数据为 `"<安装目录>\bin\FNTunnel.exe" --minimized`),无需管理员;安装向导的「Start with Windows」任务首次默认勾选,升级时不会强行覆盖在托盘里改过的选择。也可用命令行 `FNTunnel.exe --autostart-on` / `--autostart-off` 写删该 Run 值,或 `--selftest` 做启动-等端口-停止冒烟。旧版安装包若在 Run 里写过直接启动 `node.exe ... main.js` 的自启项,托盘首次运行会自动迁移为 `FNTunnel.exe --minimized`。
+
 静默安装可用于回归:`FNConnectTunnel-Setup-<version>.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS /DIR=<临时目录>`。
 
 ## 测试

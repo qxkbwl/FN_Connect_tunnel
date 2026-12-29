@@ -142,18 +142,19 @@ docker logs --tail 50 fn-tunnel-gateway
 
 **直接使用安装包**：
 
-- 产物位于 `windows/dist/FNConnectTunnel-Setup-<版本>.exe`，按当前用户安装到 `%LOCALAPPDATA%\FNTunnel`，无需管理员权限；首次开启虚拟网卡（TUN）时再弹出一次 UAC 安装常驻服务，之后不再提权。
-- 安装包自带 `node.exe`、`ws`、`hev-socks5-tunnel`、`wintun.dll`、`FNTunnel.exe` 启动器、`TunHost.exe` 与登录助手，目标机器不需要另装 Node.js。
+- 产物位于 `windows/dist/FNConnectTunnel-Setup-<版本>.exe`，按当前用户安装到 `%LOCALAPPDATA%\FNTunnel`，无需管理员权限；首次开启虚拟网卡（TUN）时再弹出一次 UAC 安装常驻服务，之后不再提权。Release 中可直接下载 [`windows/dist/FNConnectTunnel-Setup-1.1.0.exe`](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.1.0)。
+- 安装包自带 `node.exe`、`ws`、`hev-socks5-tunnel`、`wintun.dll`、`FNTunnel.exe` 托盘启动器、`TunHost.exe` 与登录助手，目标机器不需要另装 Node.js。
+- 安装后从开始菜单或桌面快捷方式启动的是 `FNTunnel.exe` 托盘程序：不弹黑色控制台窗口，客户端在后台运行，任务栏通知区域显示图标。**双击托盘图标**或右键选择「打开管理页面」，会用默认浏览器打开本地控制页 `http://127.0.0.1:18090/`，所有配置与管理都在网页里完成；右键菜单还可以切换「开机自动启动」和「退出」。关闭浏览器页面不会停止客户端，只有在托盘菜单选择「退出」才会结束隧道与后台进程。开机自启写入当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，不需要管理员权限；安装向导的「Start with Windows」任务首次安装默认勾选，之后可随时在托盘菜单切换，升级安装也不会强行覆盖你的选择。
 
 **从源码构建安装包**（需要 Node.js >= 20）：
 
 ```powershell
 cd windows
 npm install
-powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1 -Version 1.0.0
+powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1 -Version 1.1.0
 ```
 
-**从源码直接运行**：
+**从源码直接运行**（带控制台窗口，便于开发调试；关闭窗口即停止客户端）：
 
 ```powershell
 cd windows
@@ -164,11 +165,11 @@ copy config.example.json config.json
 node src/main.js --config config.json
 ```
 
-本地控制页地址为 `http://127.0.0.1:18090/`。也可以双击 `windows/start.bat`。配置字段与登录桥说明见 [`windows/README.md`](windows/README.md)。
+普通用户建议使用安装包与托盘启动器；`node src/main.js` 或双击 `windows/start.bat` 是带终端窗口的源码运行方式。本地控制页地址为 `http://127.0.0.1:18090/`。配置字段与登录桥说明见 [`windows/README.md`](windows/README.md)。
 
 ### 三、Android 客户端
 
-普通用户可直接在 GitHub Releases 的 `v1.0.0` 资产中下载已签名 APK 安装；首次启动按提示授予 VPN 权限，并填写自己网关的登录页、入口和设备令牌。
+普通用户可直接在 GitHub Releases 的 `v1.1.0` 资产中下载已签名 APK 安装；首次启动按提示授予 VPN 权限，并填写自己网关的登录页、入口和设备令牌。
 
 从源码构建需要 Flutter SDK 与 Android SDK：
 

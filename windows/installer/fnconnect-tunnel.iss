@@ -39,7 +39,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "autostart"; Description: "Start with Windows"; GroupDescription: "Other:"; Flags: unchecked
+; checkedonce: default-on for a fresh install, but do not force the Run value
+; back on during an upgrade after the user toggled auto-start from the tray.
+Name: "autostart"; Description: "Start with Windows"; GroupDescription: "Other:"; Flags: checkedonce
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "TunHost.exe"; Flags: recursesubdirs createallsubdirs ignoreversion
@@ -49,14 +51,16 @@ Source: "{#SourceDir}\bin\TunHost.exe"; DestDir: "{app}\bin"; Flags: ignoreversi
 Source: "{#SourceDir}\config.example.json"; DestDir: "{app}"; DestName: "config.json"; Flags: onlyifdoesntexist uninsneveruninstall
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\node.exe"; Parameters: """{app}\src\main.js"" --config ""{app}\config.json"""; WorkingDir: "{app}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\node.exe"; Parameters: """{app}\src\main.js"" --config ""{app}\config.json"""; WorkingDir: "{app}"; Tasks: desktopicon
+; Shortcuts launch the windowless tray host, not node.exe (which shows a console).
+Name: "{group}\{#AppName}"; Filename: "{app}\bin\FNTunnel.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\bin\FNTunnel.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "FNTunnel"; ValueData: """{app}\node.exe"" ""{app}\src\main.js"" --config ""{app}\config.json"""; Flags: uninsdeletevalue; Tasks: autostart
+; Per-user boot entry points at the tray host; --minimized suppresses the welcome balloon.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "FNTunnel"; ValueData: """{app}\bin\FNTunnel.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
-Filename: "{app}\node.exe"; Parameters: """{app}\src\main.js"" --config ""{app}\config.json"""; WorkingDir: "{app}"; Description: "Start {#AppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\bin\FNTunnel.exe"; WorkingDir: "{app}"; Description: "Start {#AppName}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 function WebView2RuntimeInstalled(): Boolean;

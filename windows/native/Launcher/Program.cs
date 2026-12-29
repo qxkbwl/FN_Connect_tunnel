@@ -1,38 +1,53 @@
-// FN Connect Tunnel launcher for Windows.
+// FN Connect Tunnel tray launcher for Windows.
 //
-// Starts the Node client without a console window and shows its control UI
-// inside a WebView2 window. If the WebView2 runtime is missing, the UI is
-// opened in the default browser instead.
+// Hosts the Node client without a console window and keeps a NotifyIcon in the
+// system tray. Management stays in the browser control page
+// (http://127.0.0.1:18090/): double-click the tray icon or use the menu to open
+// it. The tray menu also toggles per-user boot auto-start and exits the client.
 //
-// Layout it supports:
-//   dev:       <root>\bin\FNTunnel.exe     (node from PATH, WebView2 from bin)
-//   installed: <root>\FNTunnel.exe         (node.exe next to the launcher)
+// Layouts supported:
+//   dev:       <root>\bin\FNTunnel.exe  (node from PATH, root = <root>)
+//   installed: <app>\bin\FNTunnel.exe   (node.exe and config.json live in <app>)
+//              or <app>\FNTunnel.exe    (flat layout, node next to the exe)
 //
-// Node's stdout/stderr are appended to %LOCALAPPDATA%\FNTunnel\client.log.
-// Flags: --config <path>  --headless (start the client only, no window)
-//        --selftest      (start, wait for the UI port, stop, report in the log)
+// Node stdout/stderr are appended to %LOCALAPPDATA%\FNTunnel\client.log.
+// Flags:
+//   --config <path>   use an explicit config.json
+//   --selftest        start the client, wait for the UI port, stop, report in log
+//   --minimized       started at boot: tray only, no welcome balloon
+//   --autostart-on    write the HKCU Run entry and exit (script/CLI toggle)
+//   --autostart-off   remove the HKCU Run entry and exit
+//   --headless        accepted for compatibility; the tray is already windowless
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.Net.Sockets;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Microsoft.Web.WebView2.Core;
-using Microsoft.Web.WebView2.WinForms;
+using Microsoft.Win32;
 
 internal static class Launcher
 {
     private const string DefaultUi = "http://127.0.0.1:18090/";
+    private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string RunValue = "FNTunnel";
+    private const string MutexName = @"Local\FNTunnel-Tray-Mutex";
 
     [STAThread]
     private static int Main(string[] args)
     {
+        Application.EnableVisualStyles();
+
         var exeDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
-        var headless = false;
         var selftest = false;
+        var startedMinimized = false;
+        var configOverridden = false;
+        bool? cliAutoStart = null;
         var configPath = Path.Combine(exeDir, "config.json");
 
         for (var i = 0; i < args.Length; i++)
@@ -40,43 +55,93 @@ internal static class Launcher
             if ((args[i] == "--config" || args[i] == "-c") && i + 1 < args.Length)
             {
                 configPath = Path.GetFullPath(args[i + 1]);
-            }
-            else if (args[i] == "--headless" || args[i] == "--no-browser" || args[i] == "--no-window")
-            {
-                headless = true;
+                configOverridden = true;
             }
             else if (args[i] == "--selftest")
             {
-                headless = true;
                 selftest = true;
             }
+            else if (args[i] == "--minimized" || args[i] == "--autostart")
+            {
+                startedMinimized = true;
+            }
+            else if (args[i] == "--autostart-on")
+            {
+                cliAutoStart = true;
+            }
+            else if (args[i] == "--autostart-off")
+            {
+                cliAutoStart = false;
+            }
+            else if (args[i] == "--headless" || args[i] == "--no-browser" || args[i] == "--no-window")
+            {
+                // The tray host has no main window; accepted so old shortcuts keep working.
+            }
         }
 
-        var root = exeDir;
-        string node;
-        if (File.Exists(Path.Combine(exeDir, "node.exe")))
+        if (cliAutoStart.HasValue)
         {
-            node = Path.Combine(exeDir, "node.exe");
-        }
-        else
-        {
-            if (string.Equals(Path.GetFileName(exeDir), "bin", StringComparison.OrdinalIgnoreCase))
+            try
             {
-                root = Path.GetDirectoryName(exeDir);
+                SetAutoStart(cliAutoStart.Value);
+                AppendLog("autostart " + (cliAutoStart.Value ? "enabled" : "disabled") + " via command line");
+                return 0;
             }
-            node = FindOnPath("node.exe");
-            if (node == null)
+            catch (Exception err)
             {
-                Fail("node.exe was not found next to the launcher or on PATH.");
-                return 2;
+                AppendLog("autostart command failed: " + err.Message);
+                return 5;
             }
         }
+
+        // Locate the app root (the directory containing src\main.js): the exe
+        // directory, or its parent when the launcher lives in a bin\ subfolder.
+        string root = null;
+        var parentDir = Path.GetDirectoryName(exeDir);
+        var rootCandidates = new List<string> { exeDir };
+        if (!string.IsNullOrEmpty(parentDir)) rootCandidates.Add(parentDir);
+        foreach (var candidate in rootCandidates)
+        {
+            if (File.Exists(Path.Combine(candidate, "src", "main.js")))
+            {
+                root = candidate;
+                break;
+            }
+        }
+        if (root == null) root = exeDir;
+
+        string node = null;
+        foreach (var dir in new[] { exeDir, root })
+        {
+            var candidate = Path.Combine(dir, "node.exe");
+            if (File.Exists(candidate))
+            {
+                node = candidate;
+                break;
+            }
+        }
+        if (node == null) node = FindOnPath("node.exe");
 
         var main = Path.Combine(root, "src", "main.js");
+
+        if (node == null)
+        {
+            Fail("node.exe was not found next to the launcher, in the app directory, or on PATH.");
+            return 2;
+        }
         if (!File.Exists(main))
         {
             Fail("src\\main.js was not found under " + root + ".");
             return 2;
+        }
+
+        if (!configOverridden)
+        {
+            var rootConfig = Path.Combine(root, "config.json");
+            var exeConfig = Path.Combine(exeDir, "config.json");
+            if (File.Exists(rootConfig)) configPath = rootConfig;
+            else if (File.Exists(exeConfig)) configPath = exeConfig;
+            else configPath = rootConfig;
         }
         if (!File.Exists(configPath))
         {
@@ -85,28 +150,235 @@ internal static class Launcher
         }
 
         var ui = ControlUiUrl(configPath);
+
         if (PortOpen(ui))
         {
-            // Already running: surface its UI instead of starting a second one.
-            if (selftest) AppendLog("selftest ok: already running at " + ui);
-            else if (!headless) ShowWindow(ui, null);
+            // A client is already running (this tray, another launcher or a
+            // standalone node): surface its management page, never a second node.
+            if (selftest)
+            {
+                AppendLog("selftest ok: already running at " + ui);
+                return 0;
+            }
+            OpenBrowser(ui);
             return 0;
         }
 
-        var child = StartClient(node, main, configPath, root);
-        if (child == null) return 3;
-
-        if (selftest)
+        bool createdNew;
+        var mutex = new Mutex(true, MutexName, out createdNew);
+        if (!createdNew)
         {
-            var up = WaitPort(ui, 15000);
-            AppendLog(up ? "selftest ok: " + ui : "selftest failed: " + ui + " did not open");
-            KillTree(child);
-            return up ? 0 : 4;
+            // Another launcher is still starting the client. Wait for its UI and
+            // open it; this process must not start a second node or own the mutex.
+            if (WaitPort(ui, 20000)) OpenBrowser(ui);
+            return 0;
         }
-        if (headless) return 0;
 
-        ShowWindow(ui, child);
-        return 0;
+        Process child = null;
+        try
+        {
+            child = StartClient(node, main, configPath, root);
+            if (child == null) return 3;
+
+            if (selftest)
+            {
+                var up = WaitPort(ui, 15000);
+                AppendLog(up ? "selftest ok: " + ui : "selftest failed: " + ui + " did not open");
+                KillTree(child);
+                return up ? 0 : 4;
+            }
+
+            RunTray(ui, child, startedMinimized);
+            return 0;
+        }
+        finally
+        {
+            // Safety net: the Exit menu already kills the tree; this covers an
+            // unexpected tray exit and the selftest path.
+            try { if (child != null) KillTree(child); } catch { }
+            try { mutex.ReleaseMutex(); } catch { }
+            mutex.Dispose();
+        }
+    }
+
+    private static void RunTray(string ui, Process child, bool startedMinimized)
+    {
+        MigrateLegacyAutoStart();
+
+        var context = new ApplicationContext();
+        var menu = new ContextMenuStrip();
+
+        var openItem = new ToolStripMenuItem("打开管理页面(&O)");
+        var autoItem = new ToolStripMenuItem("开机自动启动(&A)")
+        {
+            Checked = IsAutoStartEnabled(),
+        };
+        var exitItem = new ToolStripMenuItem("退出(&X)");
+
+        menu.Items.Add(openItem);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(autoItem);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(exitItem);
+
+        var icon = new NotifyIcon
+        {
+            Icon = SystemIcons.Application,
+            Text = "FN Connect Tunnel",
+            Visible = true,
+            ContextMenuStrip = menu,
+        };
+
+        // Hidden UI-thread invoker so the node Exited callback can touch the tray.
+        var invoker = new Control();
+        var forceHandle = invoker.Handle;
+
+        Action openManagement = delegate
+        {
+            Task.Run(() =>
+            {
+                try { if (!PortOpen(ui)) WaitPort(ui, 12000); }
+                catch { }
+                OpenBrowser(ui);
+            });
+        };
+
+        openItem.Click += (s, e) => openManagement();
+        icon.DoubleClick += (s, e) => openManagement();
+
+        autoItem.Click += (s, e) =>
+        {
+            try
+            {
+                var enable = !IsAutoStartEnabled();
+                SetAutoStart(enable);
+                autoItem.Checked = IsAutoStartEnabled();
+                AppendLog("autostart " + (enable ? "enabled" : "disabled") + " from tray");
+            }
+            catch (Exception err)
+            {
+                AppendLog("autostart toggle failed: " + err.Message);
+                MessageBox.Show("无法更新开机自启设置：" + err.Message, "FN Connect Tunnel",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                try { autoItem.Checked = IsAutoStartEnabled(); } catch { }
+            }
+        };
+
+        var exiting = false;
+
+        exitItem.Click += (s, e) =>
+        {
+            exiting = true;
+            try { KillTree(child); } catch { }
+            try { icon.Visible = false; } catch { }
+            context.ExitThread();
+        };
+
+        child.EnableRaisingEvents = true;
+        child.Exited += (s, e) =>
+        {
+            try
+            {
+                invoker.BeginInvoke((MethodInvoker) delegate
+                {
+                    if (exiting) return;
+                    AppendLog("client process exited unexpectedly");
+                    try
+                    {
+                        icon.ShowBalloonTip(3000, "FN Connect Tunnel", "客户端已停止运行。", ToolTipIcon.Warning);
+                    }
+                    catch { }
+
+                    var timer = new System.Windows.Forms.Timer { Interval = 1500 };
+                    timer.Tick += (ts, te) =>
+                    {
+                        timer.Stop();
+                        timer.Dispose();
+                        try { icon.Visible = false; } catch { }
+                        context.ExitThread();
+                    };
+                    timer.Start();
+                });
+            }
+            catch { }
+        };
+
+        if (!startedMinimized)
+        {
+            try
+            {
+                icon.ShowBalloonTip(4000, "FN Connect Tunnel",
+                    "正在后台运行。双击托盘图标打开管理页面；右键可设置开机自启或退出。",
+                    ToolTipIcon.Info);
+            }
+            catch { }
+        }
+
+        Application.Run(context);
+
+        icon.Visible = false;
+        icon.Dispose();
+        menu.Dispose();
+        invoker.Dispose();
+    }
+
+    private static bool IsAutoStartEnabled()
+    {
+        try
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(RunKey, false))
+            {
+                if (key == null) return false;
+                var value = key.GetValue(RunValue) as string;
+                return !string.IsNullOrEmpty(value);
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void SetAutoStart(bool enabled)
+    {
+        using (var key = Registry.CurrentUser.OpenSubKey(RunKey, true)
+                         ?? Registry.CurrentUser.CreateSubKey(RunKey))
+        {
+            if (key == null) throw new InvalidOperationException("cannot open the Run registry key");
+            if (enabled)
+            {
+                key.SetValue(RunValue, Quote(Application.ExecutablePath) + " --minimized");
+            }
+            else
+            {
+                key.DeleteValue(RunValue, false);
+            }
+        }
+    }
+
+    // v1.0.0 installers wrote a Run entry that launched node.exe directly, which
+    // popped a console window. Rewrite it to the windowless tray launcher.
+    private static void MigrateLegacyAutoStart()
+    {
+        try
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(RunKey, true))
+            {
+                if (key == null) return;
+                var value = key.GetValue(RunValue) as string;
+                if (string.IsNullOrEmpty(value)) return;
+                if (value.IndexOf("node.exe", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                    value.IndexOf("main.js", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    key.SetValue(RunValue, Quote(Application.ExecutablePath) + " --minimized");
+                    AppendLog("migrated legacy node.exe autostart entry to the tray launcher");
+                }
+            }
+        }
+        catch (Exception err)
+        {
+            AppendLog("autostart migration failed: " + err.Message);
+        }
     }
 
     private static Process StartClient(string node, string main, string configPath, string root)
@@ -149,57 +421,6 @@ internal static class Launcher
         child.BeginOutputReadLine();
         child.BeginErrorReadLine();
         return child;
-    }
-
-    // WebView2 window around the control UI; falls back to the browser.
-    private static void ShowWindow(string ui, Process child)
-    {
-        var form = new Form
-        {
-            Text = "FN Connect Tunnel",
-            StartPosition = FormStartPosition.CenterScreen,
-            ClientSize = new System.Drawing.Size(980, 720),
-            MinimumSize = new System.Drawing.Size(680, 480),
-        };
-        var view = new WebView2 { Dock = DockStyle.Fill };
-        form.Controls.Add(view);
-
-        form.Shown += async (s, e) =>
-        {
-            var ready = false;
-            try
-            {
-                var dataDir = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "FNTunnel", "webview2");
-                var env = await CoreWebView2Environment.CreateAsync(null, dataDir);
-                await view.EnsureCoreWebView2Async(env);
-                ready = true;
-            }
-            catch
-            {
-                // Runtime missing or initialization failed: use the browser.
-            }
-            if (!ready)
-            {
-                OpenBrowser(ui);
-                form.Close();
-                return;
-            }
-            var navigated = await Task.Run(() => WaitPort(ui, 15000));
-            if (!form.IsDisposed)
-            {
-                if (navigated) view.CoreWebView2.Navigate(ui);
-                else form.BeginInvoke(new Action(() => form.Close()));
-            }
-        };
-
-        form.FormClosed += (s, e) =>
-        {
-            // The window owns the client it started: closing stops it.
-            if (child != null) KillTree(child);
-        };
-        Application.Run(form);
     }
 
     private static bool WaitPort(string url, int timeoutMs)
@@ -279,7 +500,7 @@ internal static class Launcher
     {
         try
         {
-            if (child.HasExited) return;
+            if (child == null || child.HasExited) return;
             var killer = Process.Start(new ProcessStartInfo(
                 Path.Combine(Environment.SystemDirectory, "taskkill.exe"),
                 "/PID " + child.Id + " /T /F")
@@ -328,7 +549,15 @@ internal static class Launcher
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "FNTunnel");
             Directory.CreateDirectory(dir);
-            File.AppendAllText(Path.Combine(dir, "client.log"), line + Environment.NewLine);
+            var path = Path.Combine(dir, "client.log");
+            // Match the long-lived client writer's ReadWrite sharing so a short
+            // line can still be appended while node is running (AppendAllText's
+            // default Read share would collide with the open StreamWriter).
+            using (var fs = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+            using (var writer = new StreamWriter(fs))
+            {
+                writer.WriteLine(line);
+            }
         }
         catch
         {
