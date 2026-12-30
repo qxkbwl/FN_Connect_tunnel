@@ -3,6 +3,7 @@
 通过飞牛 FN Connect 的 HTTPS/WSS 入口，把外网客户端接入家中局域网的三端隧道方案：
 
 - `linux/`：Linux 网关（Node.js），部署在飞牛 NAS 的 Docker 中，负责鉴权、ACL 校验和流复用。
+- `fnos/`：飞牛 fnOS 应用（`fnpack` 打包为 `.fpk`，可在应用中心一键安装），把 `linux/` 网关封装为原生应用入口；`linux/` 网关完整保留，两种部署方式二选一。详见「[飞牛应用（.fpk）安装](#二飞牛应用fpk安装新增可选)」与 [`docs/FNOS_APP_INSTALL.md`](docs/FNOS_APP_INSTALL.md)。
 - `windows/`：Windows 客户端（Node.js 核心 + 本地控制页 + WebView2 登录窗口 + Wintun 虚拟网卡）。
 - `android/`：Android 客户端（Flutter + VpnService 虚拟网卡）。
 
@@ -23,7 +24,7 @@ Android 与 Windows 客户端都提供左侧菜单，顶部有菜单展开/收�
 
 ### 第一步：部署网关并获取隧道入口
 
-先按下文「部署教程」在飞牛 NAS（fnOS）的 Docker 中部署 `linux/` 网关，并保持容器名为 `fn-tunnel-gateway`。客户端登录成功后会自动获取该网关的 FN Connect 入口；如需手工填写，入口地址的获取规则是：
+先按下文「部署教程」部署网关：可选择原有 `linux/` Docker Compose 方式，或新增的飞牛应用 `.fpk` 方式（二选一），并保持容器名为 `fn-tunnel-gateway`。客户端登录成功后会自动获取该网关的 FN Connect 入口；如需手工填写，入口地址的获取规则是：
 
 ```text
 wss://<Docker 容器 ID>-0.<FN ID>.5ddd.com
@@ -138,7 +139,33 @@ docker logs --tail 50 fn-tunnel-gateway
 
 更详细的字段说明与联调记录见 [`linux/README.md`](linux/README.md) 和 [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)。
 
-### 二、Windows 客户端
+### 二、飞牛应用（.fpk）安装（新增，可选）
+
+`fnos/` 新增了一个符合[飞牛应用开放平台](https://developer.fnnas.com/docs/guide/)规范的飞牛应用 **FN Tunnel 网关**：用官方 `fnpack` 打包成 `.fpk`，在飞牛「应用中心 → 手动安装」即可一键部署，由 fnOS 托管网关容器的启停。**原有 `linux/` 网关保持不变**，两种方式二选一，不要同时运行。
+
+应用要点：应用名与容器名均为 `fn-tunnel-gateway`（客户端自动发现逻辑不变），宿主端口仍为 `18081`，镜像使用官方多架构 `node:20-alpine`（无需私有镜像仓库），网关源码在打包时从 `linux/` 同步进包。
+
+1. 构建 `.fpk`（需要 Node.js ≥ 20 与官方 [`fnpack`](https://developer.fnnas.com/docs/cli/fnpack/) 1.3.4+）：
+
+   ```powershell
+   cd fnos
+   $env:FNPACK_BIN = 'C:\tools\fnpack.exe'   # fnpack 可执行文件路径，或加入 PATH
+   node scripts/build-fpk.mjs              # 产出 fnos/dist/fn-tunnel-gateway-1.0.0.fpk（本地调试未签名包）
+   ```
+
+   bash 下为 `FNPACK_BIN=/path/to/fnpack node scripts/build-fpk.mjs`。正式分发需按[应用签名](https://developer.fnnas.com/docs/quick-started/app-signing/)配置证书后运行 `node scripts/build-fpk.mjs --sign`。也可直接从 [GitHub Releases v1.2.0](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.2.0) 下载成品 `FNConnectTunnel-fnOS-1.0.0.fpk`（本地调试未签名包），跳过构建。
+2. 安装到飞牛（两种方式任选）：
+   - **应用中心**：打开应用中心 → 手动安装 → 选择 `fn-tunnel-gateway-1.0.0.fpk`。本地未签名包可能出现「未经验证应用安全提示」，确认包来源可信后继续。
+   - **SSH + appcenter-cli**：`appcenter-cli install-fpk /tmp/fn-tunnel-gateway-1.0.0.fpk`（需要 root 或具备应用中心 RPC 权限的账号，必要时加 `sudo`），随后 `appcenter-cli start fn-tunnel-gateway`。本地未签名包会输出 `Accepting package signature risk for local application` 提示后继续。
+3. 安装后通常会自动启动。首次安装/启动时，配置自动生成在应用数据共享目录 `fn-tunnel-gateway/config/config.json`（实测位于 `<存储卷>/@appshare/fn-tunnel-gateway/config/config.json`，也可经稳定软链 `/var/apps/fn-tunnel-gateway/shares/config/config.json` 访问；模板内置公开示例令牌，生产请按下方安全注意事项替换）。编辑后需在应用中心停止并重新启动应用。
+4. 验证：`curl http://<NAS IP>:18081/healthz`、`curl http://<NAS IP>:18081/readyz` 应分别返回 `{"status":"ok"}`、`{"status":"ready"}`；`docker ps --filter name=fn-tunnel-gateway` 应可见运行中的 `Up (healthy)` 容器；网关日志用 `docker logs fn-tunnel-gateway` 查看。
+5. FN Connect 与客户端接入方式与 `linux/` 部署相同：在飞牛 Docker 中通过 `fn-tunnel-gateway` 容器的「快捷访问」18081 入口获取网关地址，客户端登录后会自动识别并回填。
+
+> **安装前注意**：若此前已按 `linux/` 部署过原网关，请先在飞牛 Docker 中停止并删除 `fn-tunnel-gateway` 容器（或执行 `docker compose down`）以释放 `18081` 端口和容器名。完整的安装、配置、升级、卸载与排障步骤见 **[`docs/FNOS_APP_INSTALL.md`](docs/FNOS_APP_INSTALL.md)**；构建与实测范围见 [`fnos/README.md`](fnos/README.md)。
+
+> **真机实测结果**：已在真实飞牛 fnOS 1.2.1202（x86_64）上通过 `appcenter-cli install-fpk` 安装、启动、停止、重启、迁移真实配置与健康检查；应用 `running`，容器 `fn-tunnel-gateway` 为 `Up (healthy)`（`node:20-alpine`，18081 映射正常）。使用迁入的真实配置令牌连接 `/wisp/` 收到 `STATE READY`，无效令牌返回 `HTTP 403`。实测发现并修复了只读 `/app` 下缺少 `/app/config` 挂载点导致容器启动失败的问题（已加入自动化测试）。真机尚未覆盖的项目见教程第 9 节。
+
+### 三、Windows 客户端
 
 **直接使用安装包**：
 
@@ -167,7 +194,7 @@ node src/main.js --config config.json
 
 普通用户建议使用安装包与托盘启动器；`node src/main.js` 或双击 `windows/start.bat` 是带终端窗口的源码运行方式。本地控制页地址为 `http://127.0.0.1:18090/`。配置字段与登录桥说明见 [`windows/README.md`](windows/README.md)。
 
-### 三、Android 客户端
+### 四、Android 客户端
 
 普通用户可直接在 GitHub Releases 的 `v1.1.0` 资产中下载已签名 APK 安装；首次启动按提示授予 VPN 权限，并填写自己网关的登录页、入口和设备令牌。
 
@@ -182,7 +209,7 @@ flutter build apk --debug
 
 Debug APK 输出位置：`android/build/app/outputs/flutter-apk/app-debug.apk`。Release 签名构建需要本机 `android/android/key.properties` 与 keystore，这些文件不随仓库提供；公开仓库不包含签名密钥。安装后按前文「新手教程」配置。详细说明见 [`android/README.md`](android/README.md)。
 
-### 四、测试与验证
+### 五、测试与验证
 
 ```powershell
 # Linux 网关
@@ -193,6 +220,9 @@ cd windows; npm install; npm test
 
 # Android 客户端（e2e 需要 PATH 中有 node 且 linux/node_modules/ws 存在）
 cd android; flutter analyze; flutter test -j 1 -r expanded
+
+# 飞牛应用（.fpk）：打包规范、脚本、网关运行与产物解包验证
+cd fnos; $env:FNPACK_BIN = 'C:\tools\fnpack.exe'; npm test
 ```
 
 ---
@@ -202,13 +232,16 @@ cd android; flutter analyze; flutter test -j 1 -r expanded
 - [`docs/PROTOCOL.md`](docs/PROTOCOL.md)：三端共用的二进制隧道协议与流控模型
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)：整体架构与安全边界
 - [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)：NAS 网关部署与联调实测记录
+- [`docs/FNOS_APP_INSTALL.md`](docs/FNOS_APP_INSTALL.md)：飞牛应用（`.fpk`）安装教程、升级/卸载与排障
 - [`linux/README.md`](linux/README.md)：Linux 网关配置、ACL、Docker 与运维
+- [`fnos/README.md`](fnos/README.md)：飞牛应用工程结构、`fnpack` 构建、测试与已验证范围
 - [`windows/README.md`](windows/README.md)：Windows 客户端、登录桥、TUN 与安装包
 - [`android/README.md`](android/README.md)：Android 客户端功能、配置与构建
 
 ## 安全注意事项
 
 - `linux/config/config.json`、`windows/config.json`、Android `key.properties`、keystore、登录 Cookie 和真实设备令牌都是本地私有文件，不要提交到仓库或粘贴到公开文档；仓库只提供 `config.example.json` 模板。`fn-tunnel-demo-token` 是仅供演示的公开示例令牌，不能当作生产凭据；实际部署应生成独立随机令牌并同步客户端。若生产网关曾使用与公开示例相同或旧的共享令牌，应视为已泄露并重新生成独立随机令牌。
+- 飞牛应用的配置位于应用数据共享目录 `fn-tunnel-gateway/config/config.json`（实测 `<存储卷>/@appshare/fn-tunnel-gateway/config/config.json`，也可经 `/var/apps/fn-tunnel-gateway/shares/config/config.json` 访问；首次安装/启动从公开模板生成），同样包含设备令牌与访问白名单，请勿公开或提交；打包产物只包含公开模板，不包含私有配置。
 - Windows 安装包中的登录助手使用 Windows DPAPI（当前用户）保存令牌与登录 Cookie；令牌不会写入日志或回显到页面。
 - Android 端将登录 Cookie 保存在应用私有的 `shared_preferences` 中，并在隧道握手中发送；设备令牌同样不写入日志。
 - 客户端对外连接必须使用 `wss://`（`ws://` 仅用于受信任的局域网调试）；网关的 TLS 由 FN Connect 入口终止。

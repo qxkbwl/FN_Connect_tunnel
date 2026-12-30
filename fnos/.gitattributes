@@ -1,0 +1,6 @@
+# Keep fnOS app scripts and metadata LF on every platform: bash shebangs,
+# fnpack packaging and the packaging tests rely on LF line endings.
+* text=auto eol=lf
+*.png binary
+*.fpk binary
+*.tgz binary

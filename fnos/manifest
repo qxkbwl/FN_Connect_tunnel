@@ -1,0 +1,16 @@
+appname=fn-tunnel-gateway
+version=1.0.0
+display_name=FN Tunnel 网关
+desc=飞牛 FN Connect 隧道网关：为 Windows / Android 客户端提供 HTTPS/WSS 隧道入口，按设备令牌鉴权并校验内网访问白名单。
+source=thirdparty
+platform=all
+maintainer=FN Connect Tunnel
+maintainer_url=https://github.com/qxkbwl/FN_Connect_tunnel
+distributor=FN Connect Tunnel
+desktop_uidir=ui
+desktop_applaunchname=fn-tunnel-gateway.main
+service_port=18081
+checkport=true
+ctl_stop=true
+disable_authorization_path=true
+changelog=首个飞牛应用版本：在飞牛应用中心安装并托管 fn-tunnel-gateway 网关容器。

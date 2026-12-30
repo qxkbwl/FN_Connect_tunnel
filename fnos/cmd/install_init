@@ -1,0 +1,5 @@
+#!/bin/bash
+# Called before the application files are installed. No privileged preparation
+# is needed: fnOS creates the data share and the Docker project for this app.
+
+exit 0

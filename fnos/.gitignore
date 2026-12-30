@@ -1,0 +1,6 @@
+# Generated staging of the Linux gateway (filled by scripts/sync-gateway.mjs)
+app/gateway/
+
+# Local build outputs and fnpack artifacts
+dist/
+*.fpk

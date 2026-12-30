@@ -1,0 +1,5 @@
+#!/bin/bash
+# This app does not use a fnOS settings wizard; config.json is edited in the
+# app data share. Nothing to prepare before a settings change.
+
+exit 0

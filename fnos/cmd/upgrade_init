@@ -1,0 +1,5 @@
+#!/bin/bash
+# Called before an upgrade. The editable config lives in the app data share,
+# outside the application files, so nothing needs to be migrated here.
+
+exit 0

@@ -1,0 +1,5 @@
+#!/bin/bash
+# Called after uninstall cleanup. Nothing else to remove: fnOS removes the
+# managed Docker project and application files.
+
+exit 0

@@ -1,0 +1,5 @@
+#!/bin/bash
+# No wizard fields to apply after a settings change. Restart the app from the
+# fnOS app center after editing config.json so the gateway reloads it.
+
+exit 0

@@ -1,0 +1,30 @@
+#!/bin/bash
+# Docker applications are started/stopped by fnOS from the docker-project
+# resource; this script only reports whether the gateway container is running.
+
+CONTAINER_NAME="fn-tunnel-gateway"
+
+is_running() {
+    local state
+    state="$(docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null)" || return 1
+    [ "$state" = "true" ]
+}
+
+case "${1:-}" in
+start)
+    exit 0
+    ;;
+stop)
+    exit 0
+    ;;
+status)
+    if is_running; then
+        exit 0
+    fi
+    exit 3
+    ;;
+*)
+    echo "Unknown command: ${1:-}" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+    ;;
+esac

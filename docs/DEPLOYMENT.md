@@ -2,6 +2,8 @@
 
 本文介绍如何在飞牛 fnOS 的 Docker 中部署 Linux 网关，并完成 FN Connect 入口、客户端接入与基础排障。示例中的 NAS 地址、用户名、路径和 FN ID 均为占位符，请替换为你自己的实际值。
 
+> 另有新增的飞牛应用（`.fpk`）安装方式，把同一网关封装为应用中心可安装的「FN Tunnel 网关」，见 [`FNOS_APP_INSTALL.md`](FNOS_APP_INSTALL.md)。`linux/` Docker Compose 方式（本文）与飞牛应用方式**二选一**，不要同时运行；二者容器名都是 `fn-tunnel-gateway`、宿主端口都是 `18081`。
+
 > **容器名必须保持为 `fn-tunnel-gateway`。** 不要用 `docker rename` 修改容器名，也不要修改 `linux/compose.yaml` 中的 `container_name`。Windows / Android 客户端登录后会按这个固定名称在飞牛 Docker 中识别容器并读取「快捷访问」入口；容器改名后自动识别会失败，只能手工填写网关入口。
 
 ## 1. 准备网关配置

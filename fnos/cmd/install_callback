@@ -1,0 +1,54 @@
+#!/bin/bash
+# Called after the application files are installed. Seed the editable config
+# file in the app data share so users can review it before the first start.
+# This is best-effort only: the container entrypoint creates the same file on
+# first start if the share is not available yet.
+
+set -u
+
+CONFIG_DIR=""
+if [ -n "${TRIM_DATA_SHARE_PATHS:-}" ]; then
+    CONFIG_DIR="${TRIM_DATA_SHARE_PATHS%%:*}"
+fi
+if [ -z "$CONFIG_DIR" ] || [ ! -d "$CONFIG_DIR" ]; then
+    CONFIG_DIR=""
+    for candidate in \
+        "/var/apps/${TRIM_APPNAME:-fn-tunnel-gateway}/shares/config" \
+        "/var/apps/${TRIM_APPNAME:-fn-tunnel-gateway}/share/config"; do
+        if [ -d "$candidate" ]; then
+            CONFIG_DIR="$candidate"
+            break
+        fi
+    done
+fi
+
+if [ -z "$CONFIG_DIR" ]; then
+    exit 0
+fi
+
+CONFIG_FILE="${CONFIG_DIR}/config.json"
+if [ -f "$CONFIG_FILE" ]; then
+    exit 0
+fi
+
+DEFAULT_CONFIG="${TRIM_APPDEST:-}/gateway/defaults/config.example.json"
+if [ ! -f "$DEFAULT_CONFIG" ]; then
+    exit 0
+fi
+
+TMP_FILE="${CONFIG_FILE}.tmp.$$"
+if cp "$DEFAULT_CONFIG" "$TMP_FILE" 2>/dev/null; then
+    if [ -n "${TRIM_UID:-}" ] && [ -n "${TRIM_GID:-}" ]; then
+        chown "${TRIM_UID}:${TRIM_GID}" "$TMP_FILE" 2>/dev/null || true
+    fi
+    # Readable by the container user regardless of whether chown was possible;
+    # the container only needs to read this seeded file.
+    chmod 644 "$TMP_FILE" 2>/dev/null || true
+    if ! mv -f "$TMP_FILE" "$CONFIG_FILE" 2>/dev/null; then
+        rm -f "$TMP_FILE" 2>/dev/null || true
+    fi
+else
+    rm -f "$TMP_FILE" 2>/dev/null || true
+fi
+
+exit 0

@@ -1,0 +1,5 @@
+#!/bin/bash
+# Called after an upgrade. Existing config and tokens in the data share are
+# intentionally preserved.
+
+exit 0

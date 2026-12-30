@@ -1,0 +1,38 @@
+services:
+  gateway:
+    # Use the official multi-arch Node.js image so no private registry image is
+    # required. The gateway source is mounted read-only from the installed app
+    # package (${TRIM_APPDEST}/gateway), next to the editable config share.
+    image: node:20-alpine
+    # Keep this exact name: Windows/Android clients auto-discover the container
+    # by name and read its FN Connect "快捷访问" entry.
+    container_name: fn-tunnel-gateway
+    restart: unless-stopped
+    # Run as the fnOS package user so the mounted config share stays readable
+    # and writable without running the container as root.
+    user: "${TRIM_UID:-1000}:${TRIM_GID:-1000}"
+    working_dir: /app
+    command: ["sh", "/app/fnos-entrypoint.sh"]
+    environment:
+      NODE_ENV: production
+      TZ: "${TRIM_SYS_TIMEZONE:-Asia/Shanghai}"
+    ports:
+      # manifest service_port=18081 and the clients' quick-access lookup both
+      # rely on the gateway being reachable on host port 18081.
+      - "${TRIM_SERVICE_PORT:-18081}:18081/tcp"
+    volumes:
+      - "${TRIM_APPDEST}/gateway:/app:ro"
+      - "${TRIM_DATA_SHARE_PATHS:-/var/apps/fn-tunnel-gateway/shares/config}:/app/config:rw"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:18081/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s

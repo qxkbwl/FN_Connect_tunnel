@@ -1,0 +1,5 @@
+#!/bin/bash
+# Called before uninstall. The gateway is stateless; the config share holds the
+# user's tokens and access rules and is not deleted by this script.
+
+exit 0

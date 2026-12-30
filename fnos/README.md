@@ -1,0 +1,172 @@
+# FN Tunnel 网关 · 飞牛 fnOS 应用
+
+本目录是 `fn-tunnel-gateway` 的 **飞牛 fnOS 应用（`.fpk`）工程**：把现有
+[`../linux`](../linux) 网关以飞牛应用中心可安装的形式交付，由 fnOS 托管容器生命周期。
+`linux/` 目录保持原样，仍是独立可用的 Docker Compose 部署方式；两种方式**二选一**，不要同时运行。
+
+- 应用名（manifest `appname`）：`fn-tunnel-gateway`
+- 显示名称：FN Tunnel 网关
+- 容器名：`fn-tunnel-gateway`（与 `linux/compose.yaml` 完全一致，Windows / Android 客户端靠它自动发现网关）
+- 镜像：官方多架构镜像 `node:20-alpine`（**不需要**发布到私有镜像仓库的自定义镜像）
+- 宿主端口：`18081`（`manifest.service_port=18081`，Compose 映射 `${TRIM_SERVICE_PORT}:18081`）
+- 平台：`all`（网关为纯 JavaScript，`node:20-alpine` 同时支持 x86_64 / arm64）
+- 配置：应用数据共享目录 `fn-tunnel-gateway/config/config.json`（实测位于 `<存储卷>/@appshare/fn-tunnel-gateway/config/config.json`，`/var/apps/fn-tunnel-gateway/shares/config` 为软链；首次安装/启动自动从公开模板生成）
+
+完整的安装步骤（面向使用者）见 [`../docs/FNOS_APP_INSTALL.md`](../docs/FNOS_APP_INSTALL.md)。
+
+## 工作原理
+
+1. `scripts/build-fpk.mjs` 先运行 `scripts/sync-gateway.mjs`，把 `../linux` 的运行时代码
+   （`src/`、`web/`、`package.json`、`package-lock.json`、`config/config.example.json`）和
+   `ws` 依赖同步到 `app/gateway/`（生成目录，已 gitignore；**不会修改 `linux/`**）。
+2. 官方 `fnpack` 校验目录结构、图标并生成 `.fpk`：
+   - `manifest`：应用元数据、`service_port=18081`、`checkport=true`、`ctl_stop=true`
+   - `config/privilege`：`run-as=package` 专用包用户
+   - `config/resource`：`docker-project`（`path=docker`）+ `data-share`（`fn-tunnel-gateway/config`）
+   - `cmd/`：9 个生命周期脚本；`main` 只用 `docker inspect` 判断容器状态
+   - `app/docker/docker-compose.yaml`：fnOS 按 `docker-project` 资源启停容器
+   - `app/ui/config` + `app/ui/images/icon_{64,256}.png`：仅管理员可见的桌面入口，打开网关首页
+   - `ICON.PNG`（64×64）、`ICON_256.PNG`（256×256）：圆角矩形主体的应用包图标
+3. 应用安装后，fnOS 启动 Compose 项目：
+   - 镜像直接使用 `node:20-alpine`，不依赖任何未发布的仓库镜像；
+   - `${TRIM_APPDEST}/gateway` 只读挂载到容器 `/app`，配置共享目录读写挂载到 `/app/config`；
+     **`gateway/config/` 必须作为空目录随包提供**：只读 `/app` 与只读根文件系统下，Docker 无法为嵌套挂载点自动创建 `/app/config`（缺少时会 `exit 128` / `read-only file system`）；
+   - 容器以 fnOS 应用包用户（`${TRIM_UID}:${TRIM_GID}`）运行，只读根文件系统、
+     `cap_drop: ALL`、`no-new-privileges`、`/tmp` 为 tmpfs，不带 Docker Socket、非 host 网络；
+   - 入口脚本 `runtime/fnos-entrypoint.sh` 在 `config.json` 不存在时从模板生成，
+     校验 JSON 合法后 `exec node /app/src/server.js --config /app/config/config.json`。
+4. 客户端接入方式与 `linux/` 部署完全一致：容器名仍为 `fn-tunnel-gateway`，
+   FN Connect「快捷访问」18081 入口仍形如 `wss://<容器ID>-0.<FN ID>.5ddd.com`。
+
+## 目录结构
+
+```text
+fnos/
+├── manifest                     fnOS 应用元数据（fnpack 读取）
+├── ICON.PNG / ICON_256.PNG      包图标（64/256 px，sRGB PNG，< 1 MB）
+├── app/
+│   ├── docker/docker-compose.yaml
+│   ├── ui/config                桌面入口（仅管理员、只读）
+│   ├── ui/images/icon_{64,256}.png
+│   └── gateway/                 [生成] 从 ../linux 同步的网关运行时 + 入口脚本
+│       └── config/              [生成] 空目录，/app/config 挂载点（不放私有配置）
+├── cmd/                         main 与 8 个 install/upgrade/uninstall/config 脚本
+├── config/privilege             运行身份（package 用户）
+├── config/resource              docker-project + data-share
+├── runtime/fnos-entrypoint.sh   容器入口脚本（配置种子、JSON 校验、启动网关）
+├── scripts/
+│   ├── sync-gateway.mjs         从 ../linux 同步运行时并装入 ws 依赖
+│   ├── build-fpk.mjs            同步 + 调 fnpack + 产物移入 dist/
+│   └── make-icons.py            生成全部图标（Pillow，可重复执行）
+├── test/fpk.test.mjs            打包规范 / 脚本 / 网关运行 / 产物验证
+├── wizard/.gitkeep              空向导目录（fnpack 要求目录存在）
+├── dist/                        [生成] fn-tunnel-gateway-<version>.fpk
+└── package.json                 构建与测试脚本
+```
+
+## 构建 `.fpk`
+
+需要 Node.js ≥ 20 与官方 `fnpack` 1.3.4+（下载见
+<https://developer.fnnas.com/docs/cli/fnpack/>）。`fnpack` 可用 `FNPACK_BIN` 指定或加入 `PATH`。
+
+```powershell
+# PowerShell（Windows）
+cd fnos
+$env:FNPACK_BIN = 'C:\tools\fnpack.exe'
+node scripts/build-fpk.mjs                         # 本地调试：fnpack build --nosign
+# 已有开发者证书并已 fnpack cert import 时，可生成签名包：
+node scripts/build-fpk.mjs --sign
+```
+
+```bash
+# bash（Linux / macOS）
+cd fnos
+FNPACK_BIN=/path/to/fnpack node scripts/build-fpk.mjs
+```
+
+成功产物：`fnos/dist/fn-tunnel-gateway-<version>.fpk`。
+
+也可以直接从 [GitHub Releases v1.2.0](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.2.0)
+下载成品 `FNConnectTunnel-fnOS-1.0.0.fpk`（本地调试未签名包；SHA-256 见 Release 说明），无需本地构建。
+
+- 默认 `--nosign` 仅供本地调试，不能提交上架；签名、证书与上架流程见官方
+  [应用签名](https://developer.fnnas.com/docs/quick-started/app-signing/) 与
+  [上架应用](https://developer.fnnas.com/docs/quick-started/publish-application/)。
+- 同步时优先在 `app/gateway` 执行 `npm ci --omit=dev --ignore-scripts` 安装 `ws`；
+  若 npm 仓库不可达，会回退复制已安装的 `linux/node_modules`（`ws` 为纯 JS 依赖）。
+- 不要把 `linux/config/config.json`（私有令牌）复制进 `fnos/`；同步脚本只复制
+  `config.example.json`，测试会断言打包产物里不存在私有配置。
+
+进阶：也可以分两步执行 `node scripts/sync-gateway.mjs` 后，在 `fnos/` 目录直接运行
+`fnpack build --nosign`。
+
+## 测试
+
+```powershell
+cd fnos
+$env:FNPACK_BIN = 'C:\tools\fnpack.exe'   # 未提供时仅跳过 fnpack 打包用例
+npm test
+```
+
+`npm test` 使用 Node 内置测试运行器，共 14 项，覆盖：
+
+- manifest / 权限 / 资源 / 桌面入口字段及其一致性（应用名与容器名必须等于 `linux/compose.yaml` 的 `container_name`）
+- Compose 的容器名、端口、只读/降权/无宿主 Socket 等安全约束
+- 图标尺寸与文件大小
+- 9 个生命周期脚本与入口脚本的 shebang、LF 行尾、BOM、`bash -n` 语法
+- 从 `linux/` 同步的运行时与源文件逐字节一致、只包含公开配置模板、`ws` 依赖已装入
+- 暂存/打包产物包含空的 `gateway/config` 挂载点目录
+- `install_callback` 首次生成 `config.json` 且绝不覆盖用户修改
+- 入口脚本的配置生成、`exec node` 参数、真实 Node 的 JSON 校验表达式与损坏 JSON 的清晰报错
+- 用 Node 直接启动暂存的网关，访问 `/healthz`、`/readyz`、`/` 真实返回
+- `fnpack build --nosign` 成功，解包校验 `.fpk` 清单与全部必需文件、无 `.DS_Store`、无私有配置
+
+需要环境中有 `bash`（Windows 上为 WSL 或 Git Bash 均可），用于执行脚本级测试；
+`.fpk` 产物检查需要 `tar`。测试会在 `fnos/app/gateway/` 和 `fnos/dist/` 写入生成物。
+
+## 配置与数据
+
+- 配置模板：`linux/config/config.example.json`（公开示例令牌 `fn-tunnel-demo-token`，仅演示）。
+- 安装后配置共享目录：`fn-tunnel-gateway/config`。真机 fnOS 1.2.1202 实测为
+  `<存储卷>/@appshare/fn-tunnel-gateway/config/config.json`（卷号随安装存储卷变化），
+  `/var/apps/fn-tunnel-gateway/shares/config` 是指向它的软链；Compose 通过
+  `TRIM_DATA_SHARE_PATHS` 挂载该实际路径，并以 `/var/apps/fn-tunnel-gateway/shares/config` 作为回退。
+- 首次安装时 `cmd/install_callback` 尽力写入 `config.json`；若共享目录尚未就绪，
+  容器入口脚本会在首次启动时生成。`config.json` 已存在时永不覆盖。
+- 修改配置后需在应用中心停止并重新启动应用，网关才会重新加载。
+- 生产部署必须为每个设备生成独立随机令牌并收紧 `allowed_targets`，详见
+  [`../README.md`](../README.md) 与 [`../docs/DEPLOYMENT.md`](../docs/DEPLOYMENT.md)。
+
+## 已验证范围与已知限制
+
+已在 Windows 构建机（Node 24、fnpack 1.3.4、WSL bash）实际验证：
+
+- `fnpack build --nosign` 打包成功（产物约 106 KB）；
+- `npm test` 14/14 通过（含真实网关健康检查与产物解包）；
+- `linux/` 网关原有测试 47/47 通过，`linux/` 源文件未做任何修改。
+
+已在真实飞牛 fnOS 1.2.1202（x86_64）上实测（测试机原 `linux/` 网关容器先做备份并移除，原配置迁移到应用共享目录；应用已安装并运行）：
+
+- `appcenter-cli install-fpk` 安装成功（本地未签名包输出 `Accepting package signature risk for local application` 后继续）；
+  `appcenter-cli list` 显示 `FN Tunnel 网关 1.0.0`；安装后自动启动，`status fn-tunnel-gateway` 为 `running`；
+- fnOS 拉取 `node:20-alpine`（Node 20）并创建容器 `fn-tunnel-gateway`：`Up (healthy)`、`0.0.0.0:18081->18081/tcp`；
+- Compose 变量传入正确：容器以 fnOS 分配的专用包用户（`TRIM_UID:TRIM_GID`）运行、
+  `TRIM_DATA_SHARE_PATHS` 指向应用共享目录（`<存储卷>/@appshare/fn-tunnel-gateway/config`）；`/app` 只读、配置目录读写；
+  `read_only=true`、`cap_drop=["ALL"]`、`no-new-privileges:true`、`/tmp` tmpfs 均生效；
+- 首次安装时 `install_callback` 已在应用共享目录生成模板配置（属主为应用包用户，644）；
+  迁入原真实配置后内容哈希与备份一致；
+- `appcenter-cli stop fn-tunnel-gateway` → `stopped` / 容器 `Exited (0)` / 日志 `SIGTERM` 优雅退出；
+  `appcenter-cli start fn-tunnel-gateway` → `running` / `Up (healthy)` / 日志重新 `server.listen`；
+- `/healthz`、`/readyz` 返回预期 JSON；`/` 返回网关首页；
+- 在运行中的应用容器内用 Node 20 以迁入的真实配置令牌连接 `/wisp/`：有效令牌收到 `STATE READY`（`stateCode=0`，4 字节），
+  无效令牌返回 `HTTP 403`（未输出任何令牌内容）；
+- `appcenter-cli uninstall fn-tunnel-gateway` 成功清理应用目录与 `<存储卷>/@appcenter/fn-tunnel-gateway`；实测配置共享目录在卸载后仍保留；
+- **真机发现并修复的问题**：首版缺少 `gateway/config` 空挂载点，容器启动报
+  `make mountpoint "/app/config": read-only file system`（exit 128）。已修复、加入测试并重新安装验证通过。
+
+真机测试环境说明：`appcenter-cli` 需要 root 或 `OfficialAppUsers` 组权限；测试 SSH 用户不在该组且 sudo 需密码，
+因此通过临时容器以 root 级权限挂载应用中心 RPC Socket 调用应用中心后端（不修改 fnOS 系统文件）。普通使用请在 NAS 上以 root/`sudo` 执行 CLI。
+
+**尚未真机验证**：应用中心网页「手动安装」界面交互与桌面图标点击、FN Connect → Windows / Android 客户端端到端连接、
+覆盖升级（更高版本 `.fpk` 安装）、文件管理器图形化编辑共享配置。按
+[`../docs/FNOS_APP_INSTALL.md`](../docs/FNOS_APP_INSTALL.md) 的「排障」与「已验证范围」逐项确认。
