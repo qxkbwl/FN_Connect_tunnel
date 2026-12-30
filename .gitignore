@@ -1,4 +1,4 @@
-﻿fnconnect-tunnel/
+fnconnect-tunnel/
 
 # Local private configuration, credentials and debugging artifacts
 .claude/
@@ -12,6 +12,8 @@ linux/config/config.json
 *.env
 *.pem
 *.key
+*.csr
+*.crt
 *.p12
 *.pfx
 *.jks
