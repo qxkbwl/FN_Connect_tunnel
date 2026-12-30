@@ -87,9 +87,11 @@ FNPACK_BIN=/path/to/fnpack node scripts/build-fpk.mjs
 成功产物：`fnos/dist/fn-tunnel-gateway-<version>.fpk`。
 
 也可以直接从 [GitHub Releases v1.2.0](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.2.0)
-下载成品 `FNConnectTunnel-fnOS-1.0.0.fpk`（本地调试未签名包；SHA-256 见 Release 说明），无需本地构建。
+下载成品 `FNConnectTunnel-fnOS-1.0.0.fpk`（已使用开发者证书签名；SHA-256 见 Release 说明），无需本地构建。
 
-- 默认 `--nosign` 仅供本地调试，不能提交上架；签名、证书与上架流程见官方
+- 默认 `--nosign` 仅供本地调试；新建签名包需先 `fnpack cert import` 导入开发者证书，再运行
+  `node scripts/build-fpk.mjs --sign`（包内会生成 `META-INF/signature.json`、`checksums.json`、
+  `developer.crt`，签名算法 RSA-SHA256）。签名、证书与上架流程见官方
   [应用签名](https://developer.fnnas.com/docs/quick-started/app-signing/) 与
   [上架应用](https://developer.fnnas.com/docs/quick-started/publish-application/)。
 - 同步时优先在 `app/gateway` 执行 `npm ci --omit=dev --ignore-scripts` 安装 `ws`；
@@ -141,14 +143,17 @@ npm test
 
 已在 Windows 构建机（Node 24、fnpack 1.3.4、WSL bash）实际验证：
 
-- `fnpack build --nosign` 打包成功（产物约 106 KB）；
+- `fnpack build --nosign` 打包成功（产物约 106 KB）；使用真实开发者证书 `--sign` 签名打包成功
+  （109,311 字节，`META-INF/signature.json` 为 RSA-SHA256，内嵌证书与导入证书 SHA-256 一致）；
 - `npm test` 14/14 通过（含真实网关健康检查与产物解包）；
 - `linux/` 网关原有测试 47/47 通过，`linux/` 源文件未做任何修改。
 
 已在真实飞牛 fnOS 1.2.1202（x86_64）上实测（测试机原 `linux/` 网关容器先做备份并移除，原配置迁移到应用共享目录；应用已安装并运行）：
 
-- `appcenter-cli install-fpk` 安装成功（本地未签名包输出 `Accepting package signature risk for local application` 后继续）；
+- `appcenter-cli install-fpk` 安装成功（本地安装时 CLI 输出 `Accepting package signature risk for local application` 后继续）；
   `appcenter-cli list` 显示 `FN Tunnel 网关 1.0.0`；安装后自动启动，`status fn-tunnel-gateway` 为 `running`；
+- 使用开发者证书签名的 `.fpk` 也在真机验证通过：卸载未签名实例后 `appcenter-cli install-fpk` 安装成功，
+  状态 `running`、容器 `Up (healthy)`、配置共享目录内容哈希与备份一致；
 - fnOS 拉取 `node:20-alpine`（Node 20）并创建容器 `fn-tunnel-gateway`：`Up (healthy)`、`0.0.0.0:18081->18081/tcp`；
 - Compose 变量传入正确：容器以 fnOS 分配的专用包用户（`TRIM_UID:TRIM_GID`）运行、
   `TRIM_DATA_SHARE_PATHS` 指向应用共享目录（`<存储卷>/@appshare/fn-tunnel-gateway/config`）；`/app` 只读、配置目录读写；

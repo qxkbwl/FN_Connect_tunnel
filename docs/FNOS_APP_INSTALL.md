@@ -46,13 +46,13 @@
 - [ ] NAS 的 **18081** 端口未被占用；若之前用 `linux/` 部署过原网关，请先在飞牛 Docker 中
       停止并删除 `fn-tunnel-gateway` 容器（或 `docker compose down`），否则会端口/容器名冲突；
 - [ ] 构建 `.fpk` 的开发电脑有 Node.js ≥ 20 与官方 `fnpack` 1.3.4+（若直接从 [Releases v1.2.0](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.2.0) 下载 `FNConnectTunnel-fnOS-1.0.0.fpk` 可跳过）；
-- [ ] 第三方本地调试包在应用中心手动安装时，飞牛可能提示「未经验证应用安全提示」；
-      本地 `.fpk` 使用 `--nosign`，确认包来源可信后再继续。正式分发/上架必须使用开发者证书签名。
+- [ ] 本地安装第三方 `.fpk` 时，飞牛可能提示来源/安全确认；Release 资产已使用开发者证书签名，
+      自行用 `--nosign` 构建的调试包缺少签名，确认包来源可信后再继续。正式分发/上架必须使用开发者证书签名并提交审核。
 
 ## 3. 构建 `.fpk`
 
 > **免构建直接安装**：从 [GitHub Releases v1.2.0](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.2.0)
-> 下载 `FNConnectTunnel-fnOS-1.0.0.fpk`（本地调试用未签名包；SHA-256 见 Release 说明），
+> 下载 `FNConnectTunnel-fnOS-1.0.0.fpk`（已使用开发者证书签名的安装包，RSA-SHA256；SHA-256 见 Release 说明），
 > 然后直接从第 4 节开始安装。需要自行修改或正式签名时再按下文构建。
 
 `.fpk` 是扩展名为 `.fpk` 的 tar 包，由官方 `fnpack` 校验并生成。
@@ -79,10 +79,11 @@ FNPACK_BIN=/path/to/fnpack node scripts/build-fpk.mjs
 3. 把产物移动到 `fnos/dist/fn-tunnel-gateway-1.0.0.fpk`。
 
 已有 fnOS 开发者证书并已执行 `fnpack cert import` 时，可用
-`node scripts/build-fpk.mjs --sign` 生成签名包；证书申请与导入见官方
+`node scripts/build-fpk.mjs --sign` 生成签名包（Release 成品即由此方式构建，包内含
+`META-INF/signature.json`、`checksums.json`、`developer.crt`）；证书申请与导入见官方
 [应用签名](https://developer.fnnas.com/docs/quick-started/app-signing/)。
 
-> `--nosign` 仅用于本地调试，不能提交应用商店上架；上架流程见官方
+> `--nosign` 仅用于本地调试，不能提交应用商店上架；签名后仍需提交应用审核/上架，流程见官方
 > [上架应用](https://developer.fnnas.com/docs/quick-started/publish-application/)。
 
 构建后建议先跑一遍项目内验证（详见 [`fnos/README.md`](../fnos/README.md)）：
@@ -126,8 +127,9 @@ appcenter-cli start fn-tunnel-gateway
 > - `appcenter-cli` 需要访问应用中心 RPC（`/run/trim_app_cgi/rpcbroker`，仅 `root` 或 `OfficialAppUsers` 组可读写）。
 >   普通管理员 SSH 用户直接运行可能报 `ApplyPermission ... dial unix /run/trim_app_cgi/rpcbroker: connect: permission denied`，
 >   请改用 `sudo appcenter-cli ...` 或以 root 执行（本仓库真机测试即以 root 级权限调用应用中心后端）。
-> - 本地 `--nosign` 包会输出 `[Info]Accepting package signature risk for local application [fn-tunnel-gateway].` 后继续安装；
->   这是未签名调试包的预期提示，正式分发仍应使用开发者证书签名。
+> - 本地安装 `.fpk`（`--nosign` 或已签名包通过本地文件安装）时，CLI 实测仍会输出
+>   `[Info]Accepting package signature risk for local application [fn-tunnel-gateway].` 后继续；
+>   这是本机来源确认提示，确认来源可信后继续；未签名 `--nosign` 调试包不可用于正式上架。
 > - `install-fpk` 传入的 `.fpk` 路径必须对**宿主机应用中心服务**可见；直接在本机 SSH 上使用 `/tmp/...` 或共享文件夹路径即可。
 > - 安装成功后 `appcenter-cli list` 显示 `FN Tunnel 网关 1.0.0`，`status fn-tunnel-gateway` 返回 `running`。
 
@@ -246,7 +248,7 @@ tail -n 50 /var/log/apps/fn-tunnel-gateway.log   # 应用启动/生命周期输�
 ### 升级
 
 1. 修改 `fnos/manifest` 的 `version`（以及需要时 `changelog`），如有网关代码更新则同步在 `linux/` 中进行；
-2. 重新执行 `node scripts/build-fpk.mjs`（正式发布改用签名构建）；
+2. 重新执行 `node scripts/build-fpk.mjs`（未签名调试）；正式发布需先 `fnpack cert import` 导入开发者证书，再执行 `node scripts/build-fpk.mjs --sign`；
 3. 在应用中心通过安装新 `.fpk` 升级（或 `appcenter-cli install-fpk` 新包）；
 4. `cmd/upgrade_init`、`cmd/upgrade_callback` 为安全空操作：配置位于共享目录，升级不会覆盖
    `config.json`；升级后确认应用运行、`/healthz` 正常即可。
@@ -307,8 +309,9 @@ tail -n 50 /var/log/apps/fn-tunnel-gateway.log   # 应用启动/生命周期输�
 
 **已在仓库构建环境实测通过：**
 
-- 官方 `fnpack 1.3.4` 对 `fnos/` 校验并 `build --nosign` 成功，产物
-  `fnos/dist/fn-tunnel-gateway-1.0.0.fpk` 约 106 KB；
+- 官方 `fnpack 1.3.4` 对 `fnos/` 校验并 `build --nosign` 成功（产物约 106 KB）；使用真实开发者证书
+  `build --sign` 成功（109,311 字节、SHA-256 见 Release 说明），包内 `META-INF/signature.json`
+  为 RSA-SHA256、`checksums.json` 与 `developer.crt` 齐全，内嵌证书与导入证书 SHA-256 一致；
 - `cd fnos && npm test`：14/14 通过，包括暂存网关真实启动并返回
   `/healthz`、`/readyz`、`/`，入口脚本配置生成与损坏 JSON 拒绝，`install_callback`
   首次生成且不覆盖配置，以及对最终 `.fpk` 解包检查（无私有配置、无 `.DS_Store`、必需文件齐全）；
@@ -317,9 +320,11 @@ tail -n 50 /var/log/apps/fn-tunnel-gateway.log   # 应用启动/生命周期输�
 
 **已在真实飞牛 fnOS 1.2.1202（x86_64）上实测通过：**
 
-- 以 `appcenter-cli install-fpk` 安装 `.fpk` 成功：应用列表显示 `FN Tunnel 网关 / 1.0.0`，
-  安装后自动启动，状态为 `running`；未签名本地包提示
+- 以 `appcenter-cli install-fpk` 安装 `.fpk` 成功（未签名与签名包均实测）：应用列表显示 `FN Tunnel 网关 / 1.0.0`，
+  安装后自动启动，状态为 `running`；本地安装时 CLI 输出
   `[Info]Accepting package signature risk for local application [fn-tunnel-gateway].` 后继续；
+- 使用开发者证书签名的 `.fpk` 在真机卸载未签名实例后重新安装成功：应用 `running`、容器 `Up (healthy)`，
+  应用共享配置内容哈希与安装前备份一致；
 - fnOS 成功拉取 `node:20-alpine`（Node 20），创建并启动容器 `fn-tunnel-gateway`：
   `Up (healthy)`、`0.0.0.0:18081->18081/tcp`、`image=node:20-alpine`；
 - 首次安装已由 `cmd/install_callback` 在应用共享配置目录生成公开模板配置
@@ -343,6 +348,7 @@ tail -n 50 /var/log/apps/fn-tunnel-gateway.log   # 应用启动/生命周期输�
 - FN Connect「快捷访问」到 Windows / Android 客户端的端到端连接（容器名 `fn-tunnel-gateway`、端口 18081 与机制保持不变，但本次未操作客户端）；
 - 覆盖升级（用更高版本 `.fpk` 安装并验证升级脚本/数据保留）与文件管理器对共享配置的图形化编辑；
 - 卸载后共享配置是否在更广场景下始终保留（本次观察到保留，仍建议先备份）。
+- 通过飞牛开发者中心提交审核/发布上线（签名包已通过 `fnpack` 构建并在真机本地安装验证，审核流程本身尚未提交）。
 
 ## 10. 官方参考链接
 
