@@ -1,6 +1,6 @@
 {
   "name": "fn-tunnel-gateway-fnos-app",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "description": "fnOS app packaging project (fnpack) for the FN Tunnel gateway",
   "engines": {

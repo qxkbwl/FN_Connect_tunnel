@@ -172,6 +172,13 @@ test('manifest describes an installable fnOS app for the existing gateway', () =
   assert.match(manifest.maintainer_url, /^https:\/\//);
   // The fnOS app must never depend on a private image registry or wizard.
   assert.equal(manifest.install_dep_apps, undefined);
+  // App Center description must state the free tunnel, FN Connect speed and
+  // both client release download pages.
+  assert.match(manifest.desc, /免费隧道/);
+  assert.match(manifest.desc, /速率取决于 FN Connect 的速率/);
+  assert.match(manifest.desc, /Windows 客户端 Release 下载页/);
+  assert.match(manifest.desc, /Android App Release 下载页/);
+  assert.equal((manifest.desc.match(/https:\/\/github\.com\/qxkbwl\/FN_Connect_tunnel\/releases\/tag\/v1\.1\.0/g) || []).length, 2);
 });
 
 test('desktop entry uses the declared port and admin-only visibility', () => {

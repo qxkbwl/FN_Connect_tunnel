@@ -6,12 +6,13 @@
 
 - 应用名（manifest `appname`）：`fn-tunnel-gateway`
 - 显示名称：FN Tunnel 网关
-- 应用版本：`1.0.1`（1.0.1 修复审核意见：复用系统默认网络 `trim-default`，不再新建自定义 Docker bridge）
+- 应用版本：`1.0.2`（1.0.1 修复审核意见：复用系统默认网络 `trim-default`、不再新建自定义 Docker bridge；1.0.2 更新应用说明）
 - 容器名：`fn-tunnel-gateway`（与 `linux/compose.yaml` 完全一致，Windows / Android 客户端靠它自动发现网关）
 - 镜像：官方多架构镜像 `node:20-alpine`（**不需要**发布到私有镜像仓库的自定义镜像）
 - 宿主端口：`18081`（`manifest.service_port=18081`，Compose 映射 `${TRIM_SERVICE_PORT}:18081`）
 - 平台：`all`（网关为纯 JavaScript，`node:20-alpine` 同时支持 x86_64 / arm64）
 - 容器网络：仅接入 fnOS 系统默认网络 `trim-default`（`external: true`）；不创建项目专属 bridge、不新增网段（应用商店审核要求）
+- 应用说明（`manifest.desc`）：明确「免费隧道」「隧道速率取决于 FN Connect 的速率」，并附 Windows 客户端与 Android App 的 Release 下载页链接（当前指向 v1.1.0 Release）
 - 配置：应用数据共享目录 `fn-tunnel-gateway/config/config.json`（实测位于 `<存储卷>/@appshare/fn-tunnel-gateway/config/config.json`，`/var/apps/fn-tunnel-gateway/shares/config` 为软链；首次安装/启动自动从公开模板生成）
 
 完整的安装步骤（面向使用者）见 [`../docs/FNOS_APP_INSTALL.md`](../docs/FNOS_APP_INSTALL.md)。
@@ -90,8 +91,8 @@ FNPACK_BIN=/path/to/fnpack node scripts/build-fpk.mjs
 
 成功产物：`fnos/dist/fn-tunnel-gateway-<version>.fpk`。
 
-也可以直接从 [GitHub Releases v1.2.1](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.2.1)
-下载成品 `FNConnectTunnel-fnOS-1.0.1.fpk`（已使用开发者证书签名；SHA-256 见 Release 说明），无需本地构建。
+也可以直接从 [GitHub Releases v1.2.2](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.2.2)
+下载成品 `FNConnectTunnel-fnOS-1.0.2.fpk`（已使用开发者证书签名；SHA-256 见 Release 说明），无需本地构建。
 
 - 默认 `--nosign` 仅供本地调试；新建签名包需先 `fnpack cert import` 导入开发者证书，再运行
   `node scripts/build-fpk.mjs --sign`（包内会生成 `META-INF/signature.json`、`checksums.json`、
@@ -119,6 +120,7 @@ npm test
 - manifest / 权限 / 资源 / 桌面入口字段及其一致性（应用名与容器名必须等于 `linux/compose.yaml` 的 `container_name`）
 - Compose 的容器名、端口、只读/降权/无宿主 Socket 等安全约束
 - Compose 网络复用约束：服务仅加入 external 的 `trim-default`，无 `driver`/`ipam`/`subnet` 自定义网络声明
+- 应用说明约束：`desc` 必须包含免费隧道、速率取决于 FN Connect 速率、Windows/Android Release 下载页及两个链接
 - 图标尺寸与文件大小
 - 9 个生命周期脚本与入口脚本的 shebang、LF 行尾、BOM、`bash -n` 语法
 - 从 `linux/` 同步的运行时与源文件逐字节一致、只包含公开配置模板、`ws` 依赖已装入
@@ -148,16 +150,18 @@ npm test
 
 已在 Windows 构建机（Node 24、fnpack 1.3.4、WSL bash）实际验证：
 
-- `fnpack build --nosign` 打包成功（1.0.1 产物约 106 KB）；使用真实开发者证书 `--sign` 签名打包成功（1.0.1 为
-  109,582 字节，`META-INF/signature.json` 为 RSA-SHA256，内嵌证书与导入证书 SHA-256 一致）；
+- `fnpack build --nosign` 打包成功（1.0.2 产物约 106 KB）；使用真实开发者证书 `--sign` 签名打包成功（1.0.2 为
+  109,688 字节，`META-INF/signature.json` 为 RSA-SHA256，内嵌证书与导入证书 SHA-256 一致）；
 - `npm test` 14/14 通过（含真实网关健康检查、产物解包与网络复用断言）；
 - `linux/` 网关原有测试 47/47 通过，`linux/` 源文件未做任何修改。
 
 已在真实飞牛 fnOS 1.2.1202（x86_64）上实测（测试机原 `linux/` 网关容器先做备份并移除，原配置迁移到应用共享目录；应用已安装并运行）：
 
-- `appcenter-cli install-fpk` 安装签名包成功（1.0.1 为在真机卸载 1.0.0 后安装）；
-  `appcenter-cli list` 显示 `FN Tunnel 网关 1.0.1`；安装后自动启动，`status fn-tunnel-gateway` 为 `running`；
+- `appcenter-cli install-fpk` 安装签名包成功（1.0.2 为在真机卸载 1.0.1 后安装；此前 1.0.1 也验证过）；
+  `appcenter-cli list` 显示 `FN Tunnel 网关 1.0.2`；安装后自动启动，`status fn-tunnel-gateway` 为 `running`；
   容器 `Up (healthy)`，配置共享目录内容哈希与安装前备份一致；
+- 1.0.2 安装后已核对安装目录 `manifest` 的 `desc` 保留免费隧道、速率取决于 FN Connect 与 Windows/Android
+  Release 下载页 HTML 链接，应用解析与运行正常；
 - **网络复用（审核意见修复）**：卸载 1.0.0 后旧的自定义网络 `fn-tunnel-gateway_default` 随卸载清除；
   安装 1.0.1 前后 `docker network ls` 数量为 21→20（仅少旧网络、无新增），未创建任何项目专属 bridge；
   `docker inspect fn-tunnel-gateway` 显示容器仅接入 `trim-default`（系统默认 bridge，172.18.0.0/16 段），
@@ -181,5 +185,5 @@ npm test
 因此通过临时容器以 root 级权限挂载应用中心 RPC Socket 调用应用中心后端（不修改 fnOS 系统文件）。普通使用请在 NAS 上以 root/`sudo` 执行 CLI。
 
 **尚未真机验证**：应用中心网页「手动安装」界面交互与桌面图标点击、FN Connect → Windows / Android 客户端端到端连接、
-覆盖升级（更高版本 `.fpk` 安装）、文件管理器图形化编辑共享配置、应用商店复审结果（1.0.1 的网络修复已在真机验证，复审以平台为准）。按
+覆盖升级（更高版本 `.fpk` 安装）、文件管理器图形化编辑共享配置、应用商店复审结果（1.0.1 网络修复与 1.0.2 应用说明均已在真机验证，复审以平台为准）。按
 [`../docs/FNOS_APP_INSTALL.md`](../docs/FNOS_APP_INSTALL.md) 的「排障」与「已验证范围」逐项确认。
