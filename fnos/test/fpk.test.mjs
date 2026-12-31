@@ -489,6 +489,79 @@ test('entrypoint seeds config.json and execs node with the container paths', (t)
   }
 });
 
+test('entrypoint reuses an existing user config.json instead of regenerating it (upgrade path)', (t) => {
+  if (!bashAvailable()) {
+    t.skip('bash is not available on this machine');
+    return;
+  }
+  syncGateway({ quiet: true });
+  const temp = mkdtempSync(join(tmpdir(), 'fnos-upgrade-entrypoint-'));
+  try {
+    const appDir = join(temp, 'new-version-app');
+    cpSync(join(APP_ROOT, 'app', 'gateway'), appDir, { recursive: true });
+    const configDir = join(temp, 'config-share');
+    mkdirSync(configDir, { recursive: true });
+    // Simulate an existing user configuration from the previous app version.
+    const example = JSON.parse(readFileSync(join(APP_ROOT, 'app', 'gateway', 'defaults', 'config.example.json'), 'utf8'));
+    const userConfig = {
+      ...example,
+      listen: '127.0.0.1:19091',
+      logging: { level: 'debug' },
+      authorization: { ...example.authorization, devices: [{ device_id: 'dev-upgrade-user', token: 'user-custom-token' }] },
+    };
+    const configPath = join(configDir, 'config.json');
+    const originalBytes = Buffer.from(`${JSON.stringify(userConfig, null, 2)}\n`, 'utf8');
+    writeFileSync(configPath, originalBytes);
+
+    const stubBin = installNodeStub(temp);
+    const logPath = join(temp, 'node.log');
+    const result = runBash(bashPath(join(APP_ROOT, 'runtime', 'fnos-entrypoint.sh')), {
+      prependPath: bashPath(stubBin),
+      vars: {
+        FN_STUB_LOG: bashPath(logPath),
+        FN_APP_DIR: bashPath(appDir),
+        FN_CONFIG_DIR: bashPath(configDir),
+      },
+      timeout: 15000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stderr, /creating .*config\.json/, 'must not regenerate an existing config');
+    assert.deepEqual(readFileSync(configPath), originalBytes, 'existing config.json must remain byte-identical');
+    const calls = readFileSync(logPath, 'utf8').trim().split(/\r?\n/);
+    assert.equal(`${bashPath(appDir)}/src/server.js --config ${bashPath(configPath)}`, calls.at(-1));
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('upgrade lifecycle hooks leave existing user config.json untouched', (t) => {
+  if (!bashAvailable()) {
+    t.skip('bash is not available on this machine');
+    return;
+  }
+  const temp = mkdtempSync(join(tmpdir(), 'fnos-upgrade-hooks-'));
+  try {
+    const configDir = join(temp, 'config-share');
+    mkdirSync(configDir, { recursive: true });
+    const userConfig = '{"custom":"keep-me","listen":"0.0.0.0:18081"}\n';
+    const configPath = join(configDir, 'config.json');
+    writeFileSync(configPath, userConfig, 'utf8');
+    const vars = {
+      TRIM_APPNAME: manifest.appname,
+      TRIM_APPDEST: bashPath(join(APP_ROOT, 'app')),
+      TRIM_PKGVAR: bashPath(join(temp, 'var')),
+      TRIM_DATA_SHARE_PATHS: bashPath(configDir),
+    };
+    for (const script of ['upgrade_init', 'upgrade_callback', 'install_callback']) {
+      const result = runBash(bashPath(join(APP_ROOT, 'cmd', script)), { vars, timeout: 15000 });
+      assert.equal(result.status, 0, `${script}: ${result.stderr}`);
+      assert.equal(readFileSync(configPath, 'utf8'), userConfig, `${script} must not rewrite existing config.json`);
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test('entrypoint refuses invalid JSON with a readable error', (t) => {
   if (!bashAvailable()) {
     t.skip('bash is not available on this machine');

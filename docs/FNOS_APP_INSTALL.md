@@ -253,11 +253,19 @@ tail -n 50 /var/log/apps/fn-tunnel-gateway.log   # 应用启动/生命周期输�
 
 ### 升级
 
+**配置会沿用、不会重新生成，也不会丢失：**
+
+- 用户配置位于应用数据共享目录（`data-share`：`<存储卷>/@appshare/fn-tunnel-gateway/config/config.json`，或经 `/var/apps/fn-tunnel-gateway/shares/config/config.json` 访问），**不在版本化的应用文件或容器镜像里**。升级/换版本替换的是应用文件与容器，应用数据共享目录会保留。
+- 生命周期保护：`cmd/upgrade_init`、`cmd/upgrade_callback` 不修改配置；`cmd/install_callback` 与容器入口脚本**仅当 `config.json` 不存在时**才从公开模板生成；文件已存在时永不覆盖。
+- 真机实测（fnOS 1.2.1202）：在 1.0.0 → 1.0.1 → 1.0.2 多次版本切换过程中（卸载再安装会替换全部应用文件与容器，比普通升级更彻底），`config.json` 的 **SHA-256、大小、mtime、inode 完全一致**；1.0.1 与 1.0.2 来回切换后重新启动网关，仍使用同一配置且 WebSocket 鉴权正常（有效令牌 `STATE READY`）。
+- `appcenter-cli install-fpk` 实测对已安装应用直接提示 `Application [fn-tunnel-gateway] is installed.` 并跳过（即使新包版本更高），它不执行覆盖升级；CLI 下切换版本需先卸载再安装（配置共享目录保留，上一条即此场景实测），应用中心界面/商店的升级流程由 fnOS 管理。
+- 自动化测试已覆盖：入口脚本复用已有 `config.json` 而不生成模板；`upgrade_init`/`upgrade_callback`/`install_callback` 不改写已有配置；`install_callback` 首次生成后不覆盖用户修改。
+- 仍建议升级前备份 `config.json`：若手动删除了应用共享目录/数据，任何应用都无法恢复该文件，只能重新生成模板或从备份复制。
+
 1. 修改 `fnos/manifest` 的 `version`（以及需要时 `changelog`），如有网关代码更新则同步在 `linux/` 中进行；
 2. 重新执行 `node scripts/build-fpk.mjs`（未签名调试）；正式发布需先 `fnpack cert import` 导入开发者证书，再执行 `node scripts/build-fpk.mjs --sign`；
-3. 在应用中心通过安装新 `.fpk` 升级（或 `appcenter-cli install-fpk` 新包）；
-4. `cmd/upgrade_init`、`cmd/upgrade_callback` 为安全空操作：配置位于共享目录，升级不会覆盖
-   `config.json`；升级后确认应用运行、`/healthz` 正常即可。
+3. 在应用中心用新版本 `.fpk` 执行升级；若使用 `appcenter-cli` 且提示 `Application [...] is installed.`，则先卸载旧版本再安装新包（配置共享目录保留），或按应用中心界面提示操作；
+4. 升级后确认应用列表版本、容器 `Up (healthy)`、`/healthz` 正常，并核对 `config.json` 的哈希与升级前一致。
 
 > 修改 `linux/` 网关代码后仍需同时跑通 `linux/` 原有测试（`cd linux; npm test`）；
 > 本应用会在下次构建 `.fpk` 时把最新 `linux/` 源码同步进包。
@@ -320,11 +328,12 @@ tail -n 50 /var/log/apps/fn-tunnel-gateway.log   # 应用启动/生命周期输�
 - 官方 `fnpack 1.3.4` 对 `fnos/` 校验并 `build --nosign` 成功（产物约 106 KB）；1.0.2 使用真实开发者证书
   `build --sign` 成功（109,688 字节、SHA-256 见 Release v1.2.2 说明），包内 `META-INF/signature.json`
   为 RSA-SHA256、`checksums.json` 与 `developer.crt` 齐全，内嵌证书与导入证书 SHA-256 一致；
-- `cd fnos && npm test`：14/14 通过，包括暂存网关真实启动并返回
+- `cd fnos && npm test`：16/16 通过，包括暂存网关真实启动并返回
   `/healthz`、`/readyz`、`/`，入口脚本配置生成与损坏 JSON 拒绝，`install_callback`
   首次生成且不覆盖配置，以及对最终 `.fpk` 解包检查（无私有配置、无 `.DS_Store`、必需文件齐全）；
   Compose 测试新增断言：服务只加入 external 的 `trim-default`，无 `driver`/`ipam`/`subnet` 自定义网络声明；
   应用说明测试断言：`desc` 必须包含「免费隧道」「速率取决于 FN Connect 的速率」、Windows/Android App 的 Release 下载页与两个链接；
+  升级持久化测试：入口脚本复用已有用户 `config.json`（不重新生成模板）；`upgrade_init`/`upgrade_callback`/`install_callback` 不改写已有配置；
 - `cd linux && npm test`：47/47 通过；`linux/` 未做任何修改（`git diff` 为空）；
 - 打包用例中 `app/gateway/src` 等与 `linux/` 逐字节一致，图标满足 64×64/256×256 且 < 1 MB。
 
@@ -336,6 +345,9 @@ tail -n 50 /var/log/apps/fn-tunnel-gateway.log   # 应用启动/生命周期输�
   应用共享配置内容哈希与安装前备份一致；此前 1.0.1 也以签名包在真机卸载 1.0.0 后安装验证通过；
 - 1.0.2 应用说明验证：真机安装后 `<应用目录>/manifest` 的 `desc` 保留「免费隧道」「速率取决于 FN Connect 的速率」
   与 Windows/Android Release 下载页及两个链接，安装解析正常、应用列表显示 `1.0.2`；
+- **升级/换版本配置保留实测**：在 1.0.1 与 1.0.2 之间切换（卸载/安装会替换全部应用文件与容器）时，
+  共享配置 `config.json` 的 SHA-256、大小、mtime、inode 均保持不变，字节与原始备份完全一致；
+  1.0.2 恢复运行后 WebSocket 鉴权仍为有效令牌 `STATE READY`、无效令牌 `HTTP 403`，证明新版本复用旧配置而非重新生成；
 - **网络复用（审核意见修复）**：卸载 1.0.0 后旧的自定义网络随卸载自动清理；安装 1.0.1 前后
   `docker network ls` 数量为 21→20（仅少旧网络、无新增）；1.0.2 安装后容器仍**仅接入 `trim-default`**
   （系统默认 bridge，172.18.0.0/16 段），无应用创建的自定义网络；打包后 Compose YAML 解析结果为
@@ -362,7 +374,7 @@ tail -n 50 /var/log/apps/fn-tunnel-gateway.log   # 应用启动/生命周期输�
 
 - 应用中心网页版「手动安装」的界面交互与桌面图标点击（已确认应用已注册、`app/target/ui` 与图标文件已安装，且接口/健康检查正常）；
 - FN Connect「快捷访问」到 Windows / Android 客户端的端到端连接（容器名 `fn-tunnel-gateway`、端口 18081 与机制保持不变，但本次未操作客户端）；
-- 覆盖升级（用更高版本 `.fpk` 安装并验证升级脚本/数据保留）与文件管理器对共享配置的图形化编辑；
+- 通过应用中心界面/商店触发的真正“覆盖升级”（`appcenter-cli install-fpk` 对已安装应用会跳过、不执行升级；本次通过多次卸载/安装验证了更彻底的替换场景）与文件管理器对共享配置的图形化编辑；
 - 卸载后共享配置是否在更广场景下始终保留（本次观察到保留，仍建议先备份）。
 - 通过飞牛开发者中心复审/发布上线（1.0.0 审核被指出自定义 Docker bridge 问题；1.0.1 已改为复用
   `trim-default` 网络并在真机验证无新增网络；1.0.2 补充免费隧道/速率/Windows 与 Android Release 下载页说明；

@@ -115,7 +115,7 @@ $env:FNPACK_BIN = 'C:\tools\fnpack.exe'   # 未提供时仅跳过 fnpack 打包�
 npm test
 ```
 
-`npm test` 使用 Node 内置测试运行器，共 14 项，覆盖：
+`npm test` 使用 Node 内置测试运行器，共 16 项，覆盖：
 
 - manifest / 权限 / 资源 / 桌面入口字段及其一致性（应用名与容器名必须等于 `linux/compose.yaml` 的 `container_name`）
 - Compose 的容器名、端口、只读/降权/无宿主 Socket 等安全约束
@@ -126,6 +126,7 @@ npm test
 - 从 `linux/` 同步的运行时与源文件逐字节一致、只包含公开配置模板、`ws` 依赖已装入
 - 暂存/打包产物包含空的 `gateway/config` 挂载点目录
 - `install_callback` 首次生成 `config.json` 且绝不覆盖用户修改
+- 入口脚本复用已有用户 `config.json`（不重新生成模板）与 `upgrade_init`/`upgrade_callback`/`install_callback` 不改写已有配置
 - 入口脚本的配置生成、`exec node` 参数、真实 Node 的 JSON 校验表达式与损坏 JSON 的清晰报错
 - 用 Node 直接启动暂存的网关，访问 `/healthz`、`/readyz`、`/` 真实返回
 - `fnpack build --nosign` 成功，解包校验 `.fpk` 清单与全部必需文件、无 `.DS_Store`、无私有配置
@@ -143,6 +144,11 @@ npm test
 - 首次安装时 `cmd/install_callback` 尽力写入 `config.json`；若共享目录尚未就绪，
   容器入口脚本会在首次启动时生成。`config.json` 已存在时永不覆盖。
 - 修改配置后需在应用中心停止并重新启动应用，网关才会重新加载。
+- 升级/换版本时配置不会重新生成：`config.json` 位于应用数据共享目录（不在版本化的 `target`/镜像内），
+  `upgrade_*` 脚本不修改它，`install_callback` 与容器入口只在文件不存在时生成模板，存在时永不覆盖。
+  真机实测 1.0.1 ↔ 1.0.2 切换（卸载/安装替换全部应用文件与容器）时配置 SHA-256、大小、mtime、inode 完全不变。
+  注意 `appcenter-cli install-fpk` 对已安装应用会提示 `is installed` 并跳过、不执行覆盖升级；CLI 下换版本需先卸载再安装
+  （共享配置保留），应用中心界面/商店升级由 fnOS 管理。
 - 生产部署必须为每个设备生成独立随机令牌并收紧 `allowed_targets`，详见
   [`../README.md`](../README.md) 与 [`../docs/DEPLOYMENT.md`](../docs/DEPLOYMENT.md)。
 
@@ -152,7 +158,7 @@ npm test
 
 - `fnpack build --nosign` 打包成功（1.0.2 产物约 106 KB）；使用真实开发者证书 `--sign` 签名打包成功（1.0.2 为
   109,688 字节，`META-INF/signature.json` 为 RSA-SHA256，内嵌证书与导入证书 SHA-256 一致）；
-- `npm test` 14/14 通过（含真实网关健康检查、产物解包与网络复用断言）；
+- `npm test` 16/16 通过（含真实网关健康检查、产物解包、网络复用、应用说明与升级配置保留断言）；
 - `linux/` 网关原有测试 47/47 通过，`linux/` 源文件未做任何修改。
 
 已在真实飞牛 fnOS 1.2.1202（x86_64）上实测（测试机原 `linux/` 网关容器先做备份并移除，原配置迁移到应用共享目录；应用已安装并运行）：
@@ -162,6 +168,9 @@ npm test
   容器 `Up (healthy)`，配置共享目录内容哈希与安装前备份一致；
 - 1.0.2 安装后已核对安装目录 `manifest` 的 `desc` 保留免费隧道、速率取决于 FN Connect 与 Windows/Android
   Release 下载页 HTML 链接，应用解析与运行正常；
+- **升级/换版本配置保留实测**：1.0.1 与 1.0.2 切换（卸载/安装替换全部应用文件与容器）时，共享配置
+  `config.json` 的 SHA-256、大小、mtime、inode 完全不变，字节与原始备份一致；1.0.2 运行后 WebSocket
+  鉴权仍通过（有效令牌 `STATE READY`、无效令牌 `HTTP 403`），确认新版本复用旧配置而非重新生成；
 - **网络复用（审核意见修复）**：卸载 1.0.0 后旧的自定义网络 `fn-tunnel-gateway_default` 随卸载清除；
   安装 1.0.1 前后 `docker network ls` 数量为 21→20（仅少旧网络、无新增），未创建任何项目专属 bridge；
   `docker inspect fn-tunnel-gateway` 显示容器仅接入 `trim-default`（系统默认 bridge，172.18.0.0/16 段），
@@ -185,5 +194,5 @@ npm test
 因此通过临时容器以 root 级权限挂载应用中心 RPC Socket 调用应用中心后端（不修改 fnOS 系统文件）。普通使用请在 NAS 上以 root/`sudo` 执行 CLI。
 
 **尚未真机验证**：应用中心网页「手动安装」界面交互与桌面图标点击、FN Connect → Windows / Android 客户端端到端连接、
-覆盖升级（更高版本 `.fpk` 安装）、文件管理器图形化编辑共享配置、应用商店复审结果（1.0.1 网络修复与 1.0.2 应用说明均已在真机验证，复审以平台为准）。按
+通过应用中心界面/商店触发的覆盖升级（`appcenter-cli install-fpk` 不执行覆盖升级，已用多次卸载/安装验证更彻底的替换场景）、文件管理器图形化编辑共享配置、应用商店复审结果（1.0.1 网络修复与 1.0.2 应用说明均已在真机验证，复审以平台为准）。按
 [`../docs/FNOS_APP_INSTALL.md`](../docs/FNOS_APP_INSTALL.md) 的「排障」与「已验证范围」逐项确认。
