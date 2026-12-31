@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FN Tunnel 网关 · 首次安全设置</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #0f1216;
+      --panel: #171c22;
+      --text: #e6edf3;
+      --muted: #8b98a5;
+      --accent: #3fb950;
+      --warn: #d29922;
+      --danger: #f85149;
+      --border: #2a323c;
+      --input: #0f1216;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f6f8fa;
+        --panel: #ffffff;
+        --text: #1f2328;
+        --muted: #59636e;
+        --accent: #1a7f37;
+        --warn: #9a6700;
+        --danger: #cf222e;
+        --border: #d1d9e0;
+        --input: #ffffff;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: var(--bg);
+      color: var(--text);
+      font: 15px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+    }
+    main {
+      width: 100%;
+      max-width: 620px;
+      padding: 28px 32px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+    h1 { margin: 0 0 4px; font-size: 21px; letter-spacing: -0.01em; }
+    h2 { margin: 22px 0 8px; font-size: 15px; }
+    p { margin: 10px 0; color: var(--muted); }
+    .notice {
+      margin: 14px 0 18px;
+      padding: 12px 14px;
+      border: 1px solid var(--warn);
+      border-radius: 8px;
+      color: var(--text);
+      font-size: 14px;
+    }
+    .notice strong { color: var(--warn); }
+    label { display: block; margin: 14px 0 5px; font-size: 14px; color: var(--text); }
+    .hint { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); }
+    input, textarea {
+      width: 100%;
+      padding: 9px 11px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--input);
+      color: var(--text);
+      font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    textarea { min-height: 70px; resize: vertical; }
+    .row { display: flex; gap: 8px; align-items: stretch; }
+    .row input { flex: 1; }
+    button {
+      padding: 9px 14px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text);
+      font: 14px system-ui, sans-serif;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    button.primary {
+      width: 100%;
+      margin-top: 20px;
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+      font-weight: 600;
+    }
+    button:disabled { opacity: 0.55; cursor: default; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+    #error, #result { margin-top: 16px; }
+    #error { color: var(--danger); white-space: pre-wrap; }
+    #result { padding-top: 4px; }
+    .tokenBox {
+      display: block;
+      margin: 10px 0;
+      padding: 11px 12px;
+      border-radius: 7px;
+      background: var(--input);
+      border: 1px solid var(--border);
+      word-break: break-all;
+      font-size: 15px;
+      color: var(--text);
+    }
+    .actions { display: flex; gap: 8px; margin-top: 8px; }
+    [hidden] { display: none !important; }
+    footer { margin-top: 20px; font-size: 12.5px; color: var(--muted); }
+    a { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>FN Tunnel 网关 · 首次安全设置</h1>
+    <p>完成首次设置后，本页面将永久锁定：不再允许在网页上查看或修改访问密钥与访问策略。</p>
+
+    <div class="notice">
+      <strong>安全提示：</strong>请设置仅自己掌握的独立强密钥（至少 16 位，留空则自动生成随机密钥），不要使用公开示例或默认令牌。
+      默认不允许访问任何内网目标；只有下方明确填写的目标网段与端口才会被放行。
+      网关入口端口为 <code>__LISTEN_PORT__</code>（监听 <code>__LISTEN_HOST__</code>），请在飞牛 FN Connect「快捷访问」或防火墙中开放/映射该端口，
+      不要将 <code>__LISTEN_PORT__</code> 直接暴露到公网；首次设置完成前请勿开放端口。
+      本页面是首次启动时的临时入口，请安装后立即完成设置，并确保设置完成前仅可信管理员可访问该端口。
+    </div>
+
+    <form id="setup-form" autocomplete="off">
+      <label for="token">设备密钥（至少 16 位；留空则自动生成随机密钥）</label>
+      <div class="row">
+        <input id="token" name="token" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="至少 16 位独立随机密钥">
+        <button id="generate-token" type="button">随机生成</button>
+      </div>
+      <p class="hint">Windows / Android 客户端登录时需填写同一个设备密钥；密钥只会在设置成功时显示一次，请立即保存到安全位置。</p>
+
+      <label for="targets">允许访问的目标网段（IP 或 CIDR，每行/逗号分隔；留空表示不允许访问任何内网目标）</label>
+      <textarea id="targets" name="targets" spellcheck="false" placeholder="例如：192.168.1.0/24"></textarea>
+      <p class="hint">默认拒绝全部；请只填写确实需要访问的内网目标，不要填写 0.0.0.0/0 或 ::/0。</p>
+
+      <label for="tcp-ports">允许的 TCP 端口（逗号分隔，或 all；留空表示不允许 TCP）</label>
+      <input id="tcp-ports" name="tcp_ports" type="text" spellcheck="false" placeholder="例如：80,443 或 all">
+      <p class="hint">只有填写了允许的目标网段时，端口才生效；与飞牛 FN Connect 开放的入口端口 18081 无关。</p>
+
+      <label for="udp-ports">允许的 UDP 端口（逗号分隔，或 all；留空表示不允许 UDP）</label>
+      <input id="udp-ports" name="udp_ports" type="text" spellcheck="false" placeholder="例如：53,5353 或 all">
+
+      <button type="submit" class="primary" id="submit-setup">完成首次设置并锁定</button>
+      <div id="error" role="alert" hidden></div>
+    </form>
+
+    <section id="result" hidden aria-live="polite">
+      <h2>首次设置已完成并锁定</h2>
+      <p>请立即复制并安全保存下面的设备密钥。此密钥仅在本次显示一次，之后刷新页面不会再显示，网页也不会再提供修改入口。</p>
+      <code class="tokenBox" id="issued-token"></code>
+      <div class="actions">
+        <button type="button" id="copy-token">复制密钥</button>
+        <button type="button" id="open-status">查看网关状态</button>
+      </div>
+      <p class="hint">下一步：在飞牛 FN Connect「快捷访问」/防火墙中确认已开放或映射端口 <code>__LISTEN_PORT__</code>（不要直接暴露到公网）；在 Windows / Android 客户端填写上面的设备密钥。若需增加更多设备或调整策略，请通过 SSH 编辑 <code>config.json</code> 后重启应用（网页设置入口已锁定）。</p>
+    </section>
+
+    <footer>FN Tunnel Gateway · 首次启动安全设置</footer>
+  </main>
+  <script src="/setup.js" defer></script>
+</body>
+</html>

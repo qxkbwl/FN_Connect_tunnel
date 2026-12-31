@@ -12,6 +12,7 @@ const {
   buildHevConfig,
   HEV_EXE,
   parseCidr,
+  resolveTunRuntimePaths,
   routeArgs,
   TunService,
   verifyVendorBinary,
@@ -140,6 +141,77 @@ test('TunService reports idle status and stop is a safe no-op', async () => {
   });
   await service.stop();
   assert.equal(service.status.running, false);
+});
+
+test('TunService.autoStart stays idle without admin rights and starts when already elevated', async () => {
+  let checks = 0;
+  let starts = 0;
+  const service = new TunService({
+    config: { ...DEFAULTS.tun, name: 'FNTunnel', routes: [] },
+    socks: { host: '127.0.0.1', port: 1080 },
+    log: null,
+    exec: async (file, args) => {
+      assert.equal(file, 'net');
+      assert.deepEqual(args, ['session']);
+      checks += 1;
+      throw new Error('Access is denied');
+    },
+  });
+  service.start = async () => {
+    starts += 1;
+    return { ...service.status, running: true };
+  };
+  const idle = await service.autoStart();
+  assert.equal(idle.running, false);
+  assert.equal(idle.lastError, null, 'no error is shown when direct mode cannot elevate unattended');
+  assert.equal(checks, 1);
+  assert.equal(starts, 0);
+
+  service._exec = async () => {
+    checks += 1;
+    return { stdout: '', stderr: '' };
+  };
+  const started = await service.autoStart();
+  assert.equal(started.running, true);
+  assert.equal(checks, 2, 'autoStart re-checks elevation without invoking UAC');
+  assert.equal(starts, 1);
+});
+
+test('resolveTunRuntimePaths keeps installed files under LOCALAPPDATA and source files in the checkout', (t) => {
+  const localAppData = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-tun-paths-'));
+  t.after(() => fs.rmSync(localAppData, { recursive: true, force: true }));
+  const installedRoot = path.join(localAppData, 'FNTunnel');
+  fs.mkdirSync(path.join(installedRoot, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(installedRoot, 'node.exe'), '');
+  fs.writeFileSync(path.join(installedRoot, 'src', 'main.js'), '');
+
+  const installed = resolveTunRuntimePaths({
+    appRoot: installedRoot,
+    localAppData,
+  });
+  assert.equal(installed.installed, true);
+  assert.equal(installed.appRoot, installedRoot);
+  assert.equal(installed.hostExe, path.join(installedRoot, 'bin', 'TunHost.exe'));
+  assert.equal(installed.hevDir, path.join(installedRoot, 'vendor', 'hev'));
+
+  // The canonical installer root is recognized even before the marker files
+  // are present, so a first-run service registration cannot fall back to src.
+  const canonical = resolveTunRuntimePaths({
+    appRoot: installedRoot,
+    localAppData,
+    exists: () => false,
+  });
+  assert.equal(canonical.installed, true);
+  assert.equal(canonical.hostExe, path.join(localAppData, 'FNTunnel', 'bin', 'TunHost.exe'));
+
+  const sourceRoot = path.resolve(__dirname, '..');
+  const source = resolveTunRuntimePaths({
+    appRoot: sourceRoot,
+    localAppData,
+  });
+  assert.equal(source.installed, false);
+  assert.equal(source.hostExe, path.join(sourceRoot, 'bin', 'TunHost.exe'));
+  assert.equal(source.hevDir, path.join(sourceRoot, 'vendor', 'hev'));
 });
 
 test('TunService waits for a real IPv4 address before treating the interface as ready', async () => {
@@ -323,12 +395,31 @@ test('loadConfig normalizes the tun section', () => {
     assert.equal(cfg.tun.mtu, 1280);
     assert.deepEqual(cfg.tun.routes, ['10.0.0.0/8']);
     assert.equal(cfg.tun.name, 'FNTunnel');
+    assert.equal(cfg.tun.autoStart, false, 'autoStart defaults to off');
+
+    fs.writeFileSync(file, JSON.stringify({
+      entryUrl: 'wss://gw.example.com',
+      tun: { enabled: true, autoStart: true },
+    }));
+    assert.equal(loadConfig(file).tun.autoStart, true);
+    fs.writeFileSync(file, JSON.stringify({
+      entryUrl: 'wss://gw.example.com',
+      tun: { enabled: true, autoStart: 'yes' },
+    }));
+    assert.equal(loadConfig(file).tun.autoStart, false, 'only an explicit boolean enables autoStart');
   } finally {
     fs.unlinkSync(file);
   }
 });
 
-test('loadConfig defaults tun.routes to 192.168.1.0/24 and uses the public demo device token unless configured', () => {
+test('config.example ships no device token and keeps TUN and autoStart disabled', () => {
+  const example = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config.example.json'), 'utf8'));
+  assert.equal(example.deviceToken, '', 'the sample config must not contain a shared token');
+  assert.equal(example.tun.enabled, false);
+  assert.equal(example.tun.autoStart, false);
+});
+
+test('loadConfig defaults tun.routes to 192.168.1.0/24 and requires an explicit device token', () => {
   const fs = require('node:fs');
   const os = require('node:os');
   const path = require('node:path');
@@ -340,7 +431,10 @@ test('loadConfig defaults tun.routes to 192.168.1.0/24 and uses the public demo 
     const cfg = loadConfig(file);
     assert.deepEqual(cfg.tun.routes, ['192.168.1.0/24']);
     assert.equal(cfg.tun.ipv4, '198.51.100.1');
-    assert.equal(cfg.deviceToken, DEFAULT_DEVICE_TOKEN);
+    assert.equal(cfg.tun.enabled, false);
+    assert.equal(cfg.tun.autoStart, false);
+    assert.equal(DEFAULT_DEVICE_TOKEN, '');
+    assert.equal(cfg.deviceToken, '', 'no public demo token is built in');
 
     fs.writeFileSync(file, JSON.stringify({ entryUrl: 'wss://gw.example.com', deviceToken: 'test-device-token' }));
     assert.equal(loadConfig(file).deviceToken, 'test-device-token');

@@ -6,13 +6,14 @@
 
 - 应用名（manifest `appname`）：`fn-tunnel-gateway`
 - 显示名称：FN Tunnel 网关
-- 应用版本：`1.0.2`（1.0.1 修复审核意见：复用系统默认网络 `trim-default`、不再新建自定义 Docker bridge；1.0.2 更新应用说明）
+- 应用版本：`1.0.3`（1.0.1 修复网络审核意见：复用 `trim-default`；1.0.2 更新应用说明；1.0.3 安全整改：首次网页设置密钥/目标、默认拒绝全部内网目标、拒绝公开示例令牌与端口风险提示）
 - 容器名：`fn-tunnel-gateway`（与 `linux/compose.yaml` 完全一致，Windows / Android 客户端靠它自动发现网关）
 - 镜像：官方多架构镜像 `node:20-alpine`（**不需要**发布到私有镜像仓库的自定义镜像）
 - 宿主端口：`18081`（`manifest.service_port=18081`，Compose 映射 `${TRIM_SERVICE_PORT}:18081`）
 - 平台：`all`（网关为纯 JavaScript，`node:20-alpine` 同时支持 x86_64 / arm64）
 - 容器网络：仅接入 fnOS 系统默认网络 `trim-default`（`external: true`）；不创建项目专属 bridge、不新增网段（应用商店审核要求）
 - 应用说明（`manifest.desc`）：明确「免费隧道」「隧道速率取决于 FN Connect 的速率」，并附 Windows 客户端与 Android App 的 Release 下载页链接（当前指向 v1.1.0 Release）
+- 安全默认（1.0.3）：示例配置 `authorization.devices=[]`、`policy.allowed_targets=[]`、`allow_unsafe_targets=false`；无任何默认/公开示例令牌；首次启动后 `/` 为首次安全设置页、`/readyz` 为 `503 setup_required`；设置独立密钥（≥16 位，拒绝公开示例值）与显式目标/端口后立即生效并锁定网页，之后不再提供密钥/策略设置入口
 - 配置：应用数据共享目录 `fn-tunnel-gateway/config/config.json`（实测位于 `<存储卷>/@appshare/fn-tunnel-gateway/config/config.json`，`/var/apps/fn-tunnel-gateway/shares/config` 为软链；首次安装/启动自动从公开模板生成）
 
 完整的安装步骤（面向使用者）见 [`../docs/FNOS_APP_INSTALL.md`](../docs/FNOS_APP_INSTALL.md)。
@@ -91,8 +92,8 @@ FNPACK_BIN=/path/to/fnpack node scripts/build-fpk.mjs
 
 成功产物：`fnos/dist/fn-tunnel-gateway-<version>.fpk`。
 
-也可以直接从 [GitHub Releases v1.2.2](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.2.2)
-下载成品 `FNConnectTunnel-fnOS-1.0.2.fpk`（已使用开发者证书签名；SHA-256 见 Release 说明），无需本地构建。
+也可以直接从 [GitHub Releases v1.2.3](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.2.3)
+下载成品 `FNConnectTunnel-fnOS-1.0.3.fpk`（已使用开发者证书签名；SHA-256 见 Release 说明），无需本地构建。
 
 - 默认 `--nosign` 仅供本地调试；新建签名包需先 `fnpack cert import` 导入开发者证书，再运行
   `node scripts/build-fpk.mjs --sign`（包内会生成 `META-INF/signature.json`、`checksums.json`、
@@ -120,15 +121,16 @@ npm test
 - manifest / 权限 / 资源 / 桌面入口字段及其一致性（应用名与容器名必须等于 `linux/compose.yaml` 的 `container_name`）
 - Compose 的容器名、端口、只读/降权/无宿主 Socket 等安全约束
 - Compose 网络复用约束：服务仅加入 external 的 `trim-default`，无 `driver`/`ipam`/`subnet` 自定义网络声明
-- 应用说明约束：`desc` 必须包含免费隧道、速率取决于 FN Connect 速率、Windows/Android Release 下载页及两个链接
+- 应用说明约束：`desc` 必须包含免费隧道、速率取决于 FN Connect 速率、首次安全设置/默认拒绝目标/端口风险提示、Windows/Android Release 下载页及两个链接
 - 图标尺寸与文件大小
 - 9 个生命周期脚本与入口脚本的 shebang、LF 行尾、BOM、`bash -n` 语法
 - 从 `linux/` 同步的运行时与源文件逐字节一致、只包含公开配置模板、`ws` 依赖已装入
+- 安全模板约束：暂存 `defaults/config.example.json` 的 `devices=[]`、`allowed_targets=[]`、`allow_unsafe_targets=false`，且暂存网关/示例配置中不含公开示例令牌字面量
 - 暂存/打包产物包含空的 `gateway/config` 挂载点目录
 - `install_callback` 首次生成 `config.json` 且绝不覆盖用户修改
 - 入口脚本复用已有用户 `config.json`（不重新生成模板）与 `upgrade_init`/`upgrade_callback`/`install_callback` 不改写已有配置
 - 入口脚本的配置生成、`exec node` 参数、真实 Node 的 JSON 校验表达式与损坏 JSON 的清晰报错
-- 用 Node 直接启动暂存的网关，访问 `/healthz`、`/readyz`、`/` 真实返回
+- 用 Node 直接启动暂存的网关：首次启动 `/healthz=ok`、`/readyz=503 setup_required`、`/` 为首次安全设置页；通过 `/api/setup` 提交后立即变为 `ready`、页面锁定并写入显式授权配置
 - `fnpack build --nosign` 成功，解包校验 `.fpk` 清单与全部必需文件、无 `.DS_Store`、无私有配置
 
 需要环境中有 `bash`（Windows 上为 WSL 或 Git Bash 均可），用于执行脚本级测试；
@@ -136,14 +138,15 @@ npm test
 
 ## 配置与数据
 
-- 配置模板：`linux/config/config.example.json`（公开示例令牌 `fn-tunnel-demo-token`，仅演示）。
+- 配置模板：`linux/config/config.example.json`（无任何设备密钥、`allowed_targets=[]`、`allow_unsafe_targets=false`；旧公开示例令牌会被网关拒绝）。
 - 安装后配置共享目录：`fn-tunnel-gateway/config`。真机 fnOS 1.2.1202 实测为
   `<存储卷>/@appshare/fn-tunnel-gateway/config/config.json`（卷号随安装存储卷变化），
   `/var/apps/fn-tunnel-gateway/shares/config` 是指向它的软链；Compose 通过
   `TRIM_DATA_SHARE_PATHS` 挂载该实际路径，并以 `/var/apps/fn-tunnel-gateway/shares/config` 作为回退。
-- 首次安装时 `cmd/install_callback` 尽力写入 `config.json`；若共享目录尚未就绪，
-  容器入口脚本会在首次启动时生成。`config.json` 已存在时永不覆盖。
-- 修改配置后需在应用中心停止并重新启动应用，网关才会重新加载。
+- 首次安装时 `cmd/install_callback` 尽力写入空白安全模板 `config.json`；若共享目录尚未就绪，
+  容器入口脚本会在首次启动时生成。`config.json` 已存在且有效时永不覆盖。
+- **首次安全设置**：首次启动无设备密钥/无 ACL，`/` 显示首次安全设置页，`/readyz` 返回 `503 setup_required`；在网页设置独立密钥（≥16 位，留空自动生成，拒绝公开示例令牌）与显式允许访问的目标网段/端口后立即生效（无需重启）并锁定网页（再次 `POST /api/setup` 返回 409），`config.json` 写入 `devices[0]={device_id:"dev-main", token}`、`allowed_targets`、`setup.completed=true`，文件权限 600；页面明确提示开放/映射 `18081` 且勿直接暴露公网。首次设置完成前隧道不可用。
+- 首次设置后如需修改密钥/增加设备/调整目标：网页不再提供设置入口，需通过 SSH 以 root 编辑 `config.json` 并重启应用（或备份后删除 `config.json` 重启重新首次设置）。修改配置后需在应用中心停止并重新启动应用，网关才会重新加载。
 - 升级/换版本时配置不会重新生成：`config.json` 位于应用数据共享目录（不在版本化的 `target`/镜像内），
   `upgrade_*` 脚本不修改它，`install_callback` 与容器入口只在文件不存在时生成模板，存在时永不覆盖。
   真机实测 1.0.1 ↔ 1.0.2 切换（卸载/安装替换全部应用文件与容器）时配置 SHA-256、大小、mtime、inode 完全不变。
@@ -156,18 +159,17 @@ npm test
 
 已在 Windows 构建机（Node 24、fnpack 1.3.4、WSL bash）实际验证：
 
-- `fnpack build --nosign` 打包成功（1.0.2 产物约 106 KB）；使用真实开发者证书 `--sign` 签名打包成功（1.0.2 为
-  109,688 字节，`META-INF/signature.json` 为 RSA-SHA256，内嵌证书与导入证书 SHA-256 一致）；
-- `npm test` 16/16 通过（含真实网关健康检查、产物解包、网络复用、应用说明与升级配置保留断言）；
-- `linux/` 网关原有测试 47/47 通过，`linux/` 源文件未做任何修改。
+- `fnpack build --nosign` 打包成功（1.0.3 产物约 106 KB）；使用真实开发者证书 `--sign` 签名打包成功（1.0.3 为
+  117,255 字节，`META-INF/signature.json` 为 RSA-SHA256，内嵌证书与导入证书 SHA-256 一致）；
+- `npm test` 16/16 通过（含真实网关首次设置模式与完成设置后的健康检查、产物解包、网络复用、应用说明、安全模板与升级配置保留断言）；
+- `linux/` 网关测试 51/51 通过（原有 47 项 + 新增 4 项首次安全设置/CSRF/ACL/WebSocket 即时生效测试）；`linux/` 源码本次按审核意见更新。
 
 已在真实飞牛 fnOS 1.2.1202（x86_64）上实测（测试机原 `linux/` 网关容器先做备份并移除，原配置迁移到应用共享目录；应用已安装并运行）：
 
-- `appcenter-cli install-fpk` 安装签名包成功（1.0.2 为在真机卸载 1.0.1 后安装；此前 1.0.1 也验证过）；
-  `appcenter-cli list` 显示 `FN Tunnel 网关 1.0.2`；安装后自动启动，`status fn-tunnel-gateway` 为 `running`；
-  容器 `Up (healthy)`，配置共享目录内容哈希与安装前备份一致；
-- 1.0.2 安装后已核对安装目录 `manifest` 的 `desc` 保留免费隧道、速率取决于 FN Connect 与 Windows/Android
-  Release 下载页 HTML 链接，应用解析与运行正常；
+- **1.0.3 审核整改场景**：备份并移走真实配置后全新安装签名包 1.0.3：应用列表 `FN Tunnel 网关 / 1.0.3 / running`、容器 `Up (healthy)`、仅接入 `trim-default`；首次配置模板 `devices=[]`、`allowed_targets=[]`，`healthz=200 ok`、`readyz=503 setup_required`，`/` 为首次安全设置页（含默认拒绝全部目标与 18081 端口风险提示）；
+- 真机首次设置 API：公开示例令牌 / `0.0.0.0/0` / 目标无端口等非法输入均 400 且不改配置；有效独立密钥 + 显式 `192.168.50.0/24` + TCP 端口设置成功，`readyz` 立即 `200 ready`、页面显示已锁定、再次提交 409 且密钥不变；配置写入 `devices[0]={device_id:"dev-main",...}`、显式 `allowed_targets`、`allow_unsafe_targets=false`、`setup.completed=true`，文件权限 600；WebSocket 新密钥 `STATE READY`、公开示例/旧密钥 `HTTP 403`；
+- 测试后已恢复真实用户配置（哈希与备份一致、644、属主应用包用户）：1.0.3 正常运行、`readyz=200 ready`、已锁定页面、真实密钥 WebSocket `STATE READY`、测试密钥 403，证明兼容既有合法私有配置并跳过首次设置；
+- 1.0.2 及更早验证项继续有效：签名包安装、`desc` 免费隧道/速率/下载页解析、`trim-default` 网络复用无自定义网络、`/app/config` 挂载点修复、Compose 变量与安全约束、`stop/start`、`uninstall` 行为与配置保留；
 - **升级/换版本配置保留实测**：1.0.1 与 1.0.2 切换（卸载/安装替换全部应用文件与容器）时，共享配置
   `config.json` 的 SHA-256、大小、mtime、inode 完全不变，字节与原始备份一致；1.0.2 运行后 WebSocket
   鉴权仍通过（有效令牌 `STATE READY`、无效令牌 `HTTP 403`），确认新版本复用旧配置而非重新生成；
@@ -179,7 +181,7 @@ npm test
 - Compose 变量传入正确：容器以 fnOS 分配的专用包用户（`TRIM_UID:TRIM_GID`）运行、
   `TRIM_DATA_SHARE_PATHS` 指向应用共享目录（`<存储卷>/@appshare/fn-tunnel-gateway/config`）；`/app` 只读、配置目录读写；
   `read_only=true`、`cap_drop=["ALL"]`、`no-new-privileges:true`、`/tmp` tmpfs 均生效；
-- 首次安装时 `install_callback` 已在应用共享目录生成模板配置（属主为应用包用户，644）；
+- 首次安装时 `install_callback` 已在应用共享目录生成空白安全模板（属主为应用包用户，644；完成首次设置后写为 600）；
   迁入原真实配置后内容哈希与备份一致；
 - `appcenter-cli stop fn-tunnel-gateway` → `stopped` / 容器 `Exited (0)` / 日志 `SIGTERM` 优雅退出；
   `appcenter-cli start fn-tunnel-gateway` → `running` / `Up (healthy)` / 日志重新 `server.listen`；
@@ -194,5 +196,5 @@ npm test
 因此通过临时容器以 root 级权限挂载应用中心 RPC Socket 调用应用中心后端（不修改 fnOS 系统文件）。普通使用请在 NAS 上以 root/`sudo` 执行 CLI。
 
 **尚未真机验证**：应用中心网页「手动安装」界面交互与桌面图标点击、FN Connect → Windows / Android 客户端端到端连接、
-通过应用中心界面/商店触发的覆盖升级（`appcenter-cli install-fpk` 不执行覆盖升级，已用多次卸载/安装验证更彻底的替换场景）、文件管理器图形化编辑共享配置、应用商店复审结果（1.0.1 网络修复与 1.0.2 应用说明均已在真机验证，复审以平台为准）。按
+通过应用中心界面/商店触发的覆盖升级（`appcenter-cli install-fpk` 不执行覆盖升级，已用多次卸载/安装验证更彻底的替换场景）、文件管理器图形化编辑共享配置、真实浏览器的首次设置页可视化交互、应用商店 1.0.3 复审结果（网络修复、应用说明与 1.0.3 安全整改均已在真机验证，复审以平台为准）。按
 [`../docs/FNOS_APP_INSTALL.md`](../docs/FNOS_APP_INSTALL.md) 的「排障」与「已验证范围」逐项确认。

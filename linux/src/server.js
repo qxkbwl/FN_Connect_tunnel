@@ -2,18 +2,43 @@
 'use strict';
 
 const http = require('node:http');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { parseArgs } = require('node:util');
-const { loadConfig } = require('./config');
+const { loadConfig, ConfigError, MIN_TOKEN_LENGTH, isRetiredDemoToken } = require('./config');
 const { createLogger } = require('./logger');
-const { createAcl } = require('./acl');
+const { createAcl, parseCidr } = require('./acl');
 const { createWispHandler } = require('./wsHandler');
 
 const VERSION = require('../package.json').version;
 
-function readWebIndex() {
-  return fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'));
+const WEB_DIR = path.join(__dirname, '..', 'web');
+const SETUP_BODY_LIMIT = 16 * 1024;
+const SETUP_DEVICE_ID = 'dev-main';
+const MAX_SETUP_TARGETS = 64;
+const PAGE_CSP = "default-src 'self'; style-src 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'";
+
+class SetupError extends Error {
+  constructor(message, statusCode = 400, code = null) {
+    super(message);
+    this.name = 'SetupError';
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
+
+function readWebFile(name) {
+  return fs.readFileSync(path.join(WEB_DIR, name), 'utf8');
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function sendJson(res, statusCode, body) {
@@ -27,14 +52,320 @@ function sendJson(res, statusCode, body) {
   res.end(text);
 }
 
-function createGatewayServer({ config, logger }) {
-  const acl = createAcl(config.policy);
+function sendHtml(res, html, method = 'GET') {
+  res.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': Buffer.byteLength(html),
+    'Cache-Control': 'no-cache',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': PAGE_CSP,
+  });
+  res.end(method === 'HEAD' ? undefined : html);
+}
+
+function sendScript(res, js, method = 'GET') {
+  res.writeHead(200, {
+    'Content-Type': 'application/javascript; charset=utf-8',
+    'Content-Length': Buffer.byteLength(js),
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  res.end(method === 'HEAD' ? undefined : js);
+}
+
+function parsePortList(value, label) {
+  const text = String(value ?? '').trim();
+  if (!text) return { all: false, ports: [] };
+  if (text.toLowerCase() === 'all') return { all: true, ports: [] };
+  const out = new Set();
+  for (const part of text.split(/[\s,，]+/).filter(Boolean)) {
+    if (!/^\d{1,5}$/.test(part)) {
+      throw new SetupError(`${label} 端口无效：${part}`);
+    }
+    const port = Number(part);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new SetupError(`${label} 端口超出范围：${part}`);
+    }
+    out.add(port);
+  }
+  return { all: false, ports: [...out] };
+}
+
+function parseSetupTargets(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return [];
+  const targets = [];
+  const seen = new Set();
+  for (const part of raw.split(/[\s,，;；]+/).filter(Boolean)) {
+    const cidr = parseCidr(part);
+    if (!cidr) throw new SetupError(`允许访问的目标网段无效：${part}`);
+    if (cidr.prefix === 0) {
+      throw new SetupError('不允许填写默认路由 0.0.0.0/0 或 ::/0，请只填写明确的内网目标网段');
+    }
+    const key = `${cidr.family}:${cidr.base.toString()}:${cidr.prefix}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    targets.push(part);
+    if (targets.length > MAX_SETUP_TARGETS) {
+      throw new SetupError(`允许访问的目标网段最多 ${MAX_SETUP_TARGETS} 个`);
+    }
+  }
+  return targets;
+}
+
+function buildSetupToken(raw) {
+  let token = typeof raw === 'string' ? raw.trim() : '';
+  let generated = false;
+  if (!token) {
+    token = crypto.randomBytes(32).toString('base64url');
+    generated = true;
+  } else {
+    if (!/^[\x21-\x7e]+$/.test(token) || token.length < MIN_TOKEN_LENGTH || token.length > 256) {
+      throw new SetupError(`设备密钥需为 ${MIN_TOKEN_LENGTH}–256 位可见 ASCII 字符，且不能包含空白`);
+    }
+    if (isRetiredDemoToken(token)) {
+      throw new SetupError('不能使用公开示例令牌，请设置独立随机密钥');
+    }
+  }
+  return { token, generated };
+}
+
+function buildSetupTargets(payload) {
+  const targets = parseSetupTargets(payload.targets);
+  const tcp = parsePortList(payload.tcpPorts, 'TCP');
+  const udp = parsePortList(payload.udpPorts, 'UDP');
+  const hasTcp = tcp.all || tcp.ports.length > 0;
+  const hasUdp = udp.all || udp.ports.length > 0;
+  if (targets.length === 0 && (hasTcp || hasUdp)) {
+    throw new SetupError('填写端口前请先填写允许访问的目标网段；留空目标与端口表示默认不允许访问任何内网目标');
+  }
+  if (targets.length > 0 && !hasTcp && !hasUdp) {
+    throw new SetupError('填写了目标网段时，至少需要填写 TCP 或 UDP 端口之一（或 all）');
+  }
+  return targets.map((cidr) => ({
+    cidr,
+    tcp_ports: tcp.all ? 'all' : tcp.ports,
+    udp_ports: udp.all ? 'all' : udp.ports,
+  }));
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    let done = false;
+    const chunks = [];
+    const fail = (err) => {
+      if (done) return;
+      done = true;
+      reject(err);
+    };
+    req.on('data', (chunk) => {
+      if (done) return;
+      size += chunk.length;
+      if (size > SETUP_BODY_LIMIT) {
+        fail(new SetupError('请求体过大', 413));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (done) return;
+      done = true;
+      try {
+        const text = Buffer.concat(chunks).toString('utf8');
+        const parsed = JSON.parse(text || '{}');
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new SetupError('请求必须为 JSON 对象');
+        }
+        resolve(parsed);
+      } catch (err) {
+        reject(err instanceof SetupError ? err : new SetupError('请求不是有效的 JSON'));
+      }
+    });
+    req.on('error', () => fail(new SetupError('读取请求失败')));
+  });
+}
+
+function persistSetup(configPath, raw) {
+  const content = `${JSON.stringify(raw, null, 2)}\n`;
+  const tmp = `${configPath}.setup-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  fs.writeFileSync(tmp, content, { mode: 0o600 });
+  let nextConfig;
+  try {
+    nextConfig = loadConfig(tmp);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch {}
+    if (err instanceof ConfigError) throw new SetupError(err.message);
+    throw err;
+  }
+  try {
+    fs.renameSync(tmp, configPath);
+  } catch (err) {
+    if (process.platform === 'win32' && ['EPERM', 'EEXIST', 'EACCES'].includes(err.code)) {
+      fs.writeFileSync(configPath, content, { mode: 0o600 });
+      try { fs.unlinkSync(tmp); } catch {}
+    } else {
+      try { fs.unlinkSync(tmp); } catch {}
+      throw err;
+    }
+  }
+  try { fs.chmodSync(configPath, 0o600); } catch {}
+  return nextConfig;
+}
+
+function createGatewayServer({ config, logger, configPath = null }) {
+  const aclState = { current: createAcl(config.policy) };
+  // Sessions hold this stable view; a successful first-run setup swaps the
+  // underlying ACL so the new allow-list applies without restarting the process.
+  const acl = {
+    check: (...args) => aclState.current.check(...args),
+    get entries() { return aclState.current.entries; },
+    get allowUnsafe() { return aclState.current.allowUnsafe; },
+  };
   const wisp = createWispHandler({ config, logger, acl });
-  const indexHtml = readWebIndex();
+  const web = {
+    indexHtml: readWebFile('index.html'),
+    indexJs: readWebFile('index.js'),
+    setupHtml: readWebFile('setup.html'),
+    setupJs: readWebFile('setup.js'),
+  };
+  const setupRequired = () => config.setupRequired === true;
+  const setupHtml = () => web.setupHtml
+    .replace(/__LISTEN_PORT__/g, escapeHtml(config.listen.port))
+    .replace(/__LISTEN_HOST__/g, escapeHtml(config.listen.host));
+
+  async function handleSetup(req, res) {
+    if (!setupRequired()) {
+      sendJson(res, 409, {
+        ok: false,
+        error: 'already_setup',
+        message: '首次安全设置已完成并锁定，网页不再允许修改密钥或访问策略；如需调整请通过 SSH 编辑 config.json 后重启应用。',
+      });
+      return;
+    }
+    if (!configPath) {
+      sendJson(res, 500, { ok: false, error: 'no_config_path', message: '未提供配置文件路径，无法保存首次设置。' });
+      return;
+    }
+    const origin = req.headers.origin;
+    if (origin) {
+      let parsedOrigin = null;
+      try { parsedOrigin = new URL(origin); } catch {}
+      if (!parsedOrigin || parsedOrigin.host !== req.headers.host) {
+        sendJson(res, 403, { ok: false, error: 'bad_origin', message: '请求来源不被允许。' });
+        return;
+      }
+    }
+    if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+      sendJson(res, 415, { ok: false, error: 'unsupported_media_type', message: '请求必须为 application/json。' });
+      return;
+    }
+    let payload;
+    try {
+      payload = await readJsonBody(req);
+    } catch (err) {
+      if (err instanceof SetupError) {
+        sendJson(res, err.statusCode, { ok: false, error: err.code || 'bad_request', message: err.message });
+      } else {
+        sendJson(res, 400, { ok: false, error: 'bad_request', message: '读取请求失败。' });
+      }
+      return;
+    }
+    let token;
+    let generated;
+    let entries;
+    try {
+      ({ token, generated } = buildSetupToken(payload.token));
+      entries = buildSetupTargets(payload);
+    } catch (err) {
+      if (err instanceof SetupError) {
+        logger.warn('setup.rejected', { reason: err.message });
+        sendJson(res, err.statusCode, { ok: false, error: 'invalid_setup', message: err.message });
+        return;
+      }
+      throw err;
+    }
+
+    let existingRaw = {};
+    try {
+      const text = fs.readFileSync(configPath, 'utf8');
+      existingRaw = JSON.parse(text);
+      if (!existingRaw || typeof existingRaw !== 'object' || Array.isArray(existingRaw)) existingRaw = {};
+    } catch (err) {
+      if (err.code !== 'ENOENT') {
+        sendJson(res, 500, { ok: false, error: 'read_config_failed', message: '无法读取当前配置文件。' });
+        return;
+      }
+    }
+    const raw = {
+      ...existingRaw,
+      authorization: {
+        ...(existingRaw.authorization || {}),
+        required: true,
+        deny_by_default: true,
+        devices: [{ device_id: SETUP_DEVICE_ID, token }],
+      },
+      policy: {
+        ...(existingRaw.policy || {}),
+        allowed_targets: entries,
+        allow_unsafe_targets: false,
+      },
+      setup: {
+        completed: true,
+        completed_at: new Date().toISOString(),
+        version: 1,
+      },
+    };
+
+    let nextConfig;
+    try {
+      nextConfig = persistSetup(configPath, raw);
+    } catch (err) {
+      logger.error('setup.persist_failed', { error: err.code || err.name || 'SETUP_WRITE_FAILED' });
+      sendJson(res, 500, { ok: false, error: 'persist_failed', message: '保存首次设置失败，请检查配置文件目录权限后重试。' });
+      return;
+    }
+
+    // Apply the new configuration live: WebSocket auth reads devices at
+    // upgrade time and sessions query the ACL view above.
+    Object.assign(config, nextConfig);
+    aclState.current = createAcl(nextConfig.policy);
+    logger.info('setup.completed', {
+      deviceId: SETUP_DEVICE_ID,
+      allowedTargets: entries.length,
+      tokenGenerated: generated,
+    });
+    sendJson(res, 200, {
+      ok: true,
+      token,
+      tokenGenerated: generated,
+      deviceId: SETUP_DEVICE_ID,
+      allowedTargets: entries.length,
+      listen: { host: config.listen.host, port: config.listen.port },
+      message: '首次安全设置已完成并锁定，网页不再提供密钥或策略修改入口。',
+    });
+  }
 
   const server = http.createServer((req, res) => {
     const pathname = (req.url || '/').split('?')[0];
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
+    const method = req.method || 'GET';
+    if (pathname === '/api/setup') {
+      if (method !== 'POST') {
+        res.writeHead(405, { Allow: 'POST', 'Content-Length': 0 });
+        res.end();
+        return;
+      }
+      handleSetup(req, res).catch((err) => {
+        logger.error('setup.error', { error: err && err.code ? err.code : 'SETUP_ERROR' });
+        if (!res.headersSent) {
+          sendJson(res, 500, { ok: false, error: 'internal_error', message: '首次设置失败，请查看网关日志。' });
+        } else {
+          try { res.end(); } catch {}
+        }
+      });
+      return;
+    }
+    if (method !== 'GET' && method !== 'HEAD') {
       res.writeHead(405, { Allow: 'GET, HEAD', 'Content-Length': 0 });
       res.end();
       return;
@@ -42,20 +373,22 @@ function createGatewayServer({ config, logger }) {
     switch (pathname) {
       case '/':
       case '/index.html':
-        res.writeHead(200, {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Content-Length': indexHtml.length,
-          'Cache-Control': 'no-cache',
-          'X-Content-Type-Options': 'nosniff',
-          'Content-Security-Policy': "default-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:",
-        });
-        res.end(req.method === 'HEAD' ? undefined : indexHtml);
+      case '/setup':
+        if (setupRequired()) sendHtml(res, setupHtml(), method);
+        else sendHtml(res, web.indexHtml, method);
+        return;
+      case '/setup.js':
+        sendScript(res, web.setupJs, method);
+        return;
+      case '/index.js':
+        sendScript(res, web.indexJs, method);
         return;
       case '/healthz':
         sendJson(res, 200, { status: 'ok' });
         return;
       case '/readyz':
-        sendJson(res, 200, { status: 'ready' });
+        if (setupRequired()) sendJson(res, 503, { status: 'setup_required' });
+        else sendJson(res, 200, { status: 'ready' });
         return;
       default:
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': 10 });
@@ -87,7 +420,7 @@ function main(argv) {
   const configPath = values.config || path.join(__dirname, '..', 'config', 'config.json');
   const config = loadConfig(configPath);
   const logger = createLogger({ level: config.logging.level, version: VERSION });
-  const { server, wisp } = createGatewayServer({ config, logger });
+  const { server, wisp } = createGatewayServer({ config, logger, configPath });
 
   server.on('error', (err) => {
     logger.error('server.error', { errorCode: err.code || 'SERVER_ERROR' });
@@ -99,6 +432,7 @@ function main(argv) {
       host: config.listen.host,
       port: server.address().port,
       path: config.path,
+      setupRequired: config.setupRequired === true,
     });
   });
 
@@ -124,4 +458,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { createGatewayServer };
+module.exports = { createGatewayServer, parsePortList, parseSetupTargets, buildSetupToken, buildSetupTargets, SetupError };

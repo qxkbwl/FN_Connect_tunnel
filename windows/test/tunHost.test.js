@@ -9,10 +9,15 @@ const path = require('node:path');
 const {
   TunHostClient,
   TunHostService,
+  TUN_HOST_EXE,
   TUN_HOST_VERSION,
   classifyTunError,
   installScript,
+  parseServiceExecutable,
+  queryServiceExecutable,
   readTunHostLog,
+  resolveTunRuntimePaths,
+  sameExecutablePath,
   uninstallScript,
 } = require('../src/tun');
 
@@ -74,6 +79,53 @@ test('installScript quotes paths and configures an auto-start service', () => {
   assert.ok(script.includes('C:\\Users\\me\\AppData\\Local\\FNTunnel\\tun-host-token.bin'));
   assert.match(script, /--port 18091/);
   assert.match(uninstallScript(), /sc\.exe delete \$name/);
+});
+
+test('installScript receives the resolved installed layout under LOCALAPPDATA', () => {
+  const localAppData = 'C:\\Users\\me\\AppData\\Local';
+  const root = path.join(localAppData, 'FNTunnel');
+  const paths = resolveTunRuntimePaths({
+    appRoot: root,
+    localAppData,
+    exists: () => true,
+  });
+  assert.equal(TUN_HOST_EXE, path.join(__dirname, '..', 'bin', 'TunHost.exe'),
+    'normal test runs resolve the source checkout layout');
+  const script = installScript({
+    exe: paths.hostExe,
+    tokenFile: path.join(localAppData, 'FNTunnel', 'tun-host-token.bin'),
+    hevDir: paths.hevDir,
+  });
+  assert.ok(script.includes(path.join(root, 'bin', 'TunHost.exe')));
+  assert.ok(script.includes(path.join(root, 'vendor', 'hev')));
+  assert.doesNotMatch(script, /fnconnect-tunnel/i);
+});
+
+test('parseServiceExecutable and sameExecutablePath recognize a moved service image', async () => {
+  const installed = 'C:\\Users\\me\\AppData\\Local\\FNTunnel\\bin\\TunHost.exe';
+  const source = 'C:\\src\\fnconnect-tunnel\\windows\\bin\\TunHost.exe';
+  const output = [
+    'SERVICE_NAME: FNTunnelTun',
+    '        TYPE               : 10  WIN32_OWN_PROCESS',
+    `        BINARY_PATH_NAME   : "${installed}" service --token-file "C:\\Users\\me\\AppData\\Local\\FNTunnel\\tun-host-token.bin" --hev-dir "C:\\Users\\me\\AppData\\Local\\FNTunnel\\vendor\\hev" --port 18091`,
+    '        DISPLAY_NAME       : FN Tunnel TUN Host',
+  ].join('\r\n');
+  assert.equal(parseServiceExecutable(output), installed);
+  assert.equal(sameExecutablePath(installed, installed.toUpperCase()), true);
+  assert.equal(sameExecutablePath(installed.replace(/\\/g, '/'), installed), true);
+  assert.equal(sameExecutablePath(source, installed), false);
+  assert.equal(parseServiceExecutable('no service here'), '');
+
+  let seen = null;
+  const queried = await queryServiceExecutable('FNTunnelTun', async (file, args) => {
+    seen = [file, args];
+    return { stdout: output, stderr: '' };
+  });
+  assert.deepEqual(seen, ['sc.exe', ['qc', 'FNTunnelTun']]);
+  assert.equal(queried, installed);
+  assert.equal(await queryServiceExecutable('FNTunnelTun', async () => {
+    throw new Error('service missing');
+  }), '', 'a missing service is reported as unknown instead of throwing');
 });
 
 test('TunHostClient speaks the line protocol and returns the status', async (t) => {
@@ -146,6 +198,7 @@ test('TunHostService validates routes once and forwards the start request', asyn
     socks: { host: '127.0.0.1', port: 1080 },
     tokenFile: 'unused',
     hostClient,
+    checkServicePath: async () => true,
   });
   const status = await service.start();
   assert.equal(status.running, true);
@@ -188,6 +241,119 @@ test('TunHostService does not auto-start a stale host', async (t) => {
   const status = await service.autoStart();
   assert.equal(status.running, false);
   assert.match(status.lastError, /旧版本/);
+});
+
+test('TunHostService.autoStart starts an installed current host without installing or elevating', async () => {
+  let starts = 0;
+  const execCalls = [];
+  const hostClient = {
+    async status() { return { ok: true, version: TUN_HOST_VERSION, running: false }; },
+    async start(params) {
+      starts += 1;
+      return { ok: true, version: TUN_HOST_VERSION, running: true, pid: 77, routes: params.routes, lastError: null };
+    },
+    async stop() { return { ok: true, running: false }; },
+  };
+  const service = new TunHostService({
+    config: serviceConfig(),
+    socks: { host: '127.0.0.1', port: 1080 },
+    tokenFile: 'unused',
+    hostClient,
+    checkServicePath: async () => true,
+    exec: async (file, args) => {
+      execCalls.push([file, args]);
+      return { stdout: '', stderr: '' };
+    },
+  });
+  const status = await service.autoStart();
+  assert.equal(status.running, true);
+  assert.equal(status.pid, 77);
+  assert.equal(starts, 1);
+  assert.deepEqual(execCalls, [], 'autoStart must not run the installation or UAC script');
+});
+
+test('TunHostService.autoStart refuses a service bound to an old install path without UAC', async () => {
+  let starts = 0;
+  const execCalls = [];
+  const service = new TunHostService({
+    config: serviceConfig(),
+    socks: { host: '127.0.0.1', port: 1080 },
+    tokenFile: 'unused',
+    hostClient: {
+      async status() { return { ok: true, version: TUN_HOST_VERSION, running: false }; },
+      async start() { starts += 1; throw new Error('must not start'); },
+      async stop() { return { ok: true }; },
+    },
+    checkServicePath: async () => false,
+    exec: async (file, args) => {
+      execCalls.push([file, args]);
+      return { stdout: '', stderr: '' };
+    },
+  });
+  const status = await service.autoStart();
+  assert.equal(status.running, false);
+  assert.equal(starts, 0);
+  assert.match(status.lastError, /旧的安装路径/);
+  assert.deepEqual(execCalls, []);
+});
+
+test('TunHostService.autoStart never falls back to installing when the host disappears', async () => {
+  const execCalls = [];
+  const service = new TunHostService({
+    config: serviceConfig(),
+    socks: { host: '127.0.0.1', port: 1080 },
+    tokenFile: 'unused',
+    hostClient: {
+      async status() { return { ok: true, version: TUN_HOST_VERSION, running: false }; },
+      async start() { throw new Error('cannot reach the TUN host: ECONNREFUSED'); },
+      async stop() { return { ok: true }; },
+    },
+    checkServicePath: async () => true,
+    exec: async (file, args) => {
+      execCalls.push([file, args]);
+      return { stdout: '', stderr: '' };
+    },
+  });
+  await assert.rejects(service.autoStart(), /cannot reach the TUN host/);
+  assert.deepEqual(execCalls, [], 'only the explicit switch may run the elevated install script');
+});
+
+test('TunHostService.start rebinds a service running from an old path at the installed path', async (t) => {
+  let generatedScript = '';
+  let starts = 0;
+  const tokenFile = tmpFile(t, 'token.bin', 'tok\n');
+  const exePath = path.join('C:\\Users\\me\\AppData\\Local', 'FNTunnel', 'bin', 'TunHost.exe');
+  const hevDir = path.join('C:\\Users\\me\\AppData\\Local', 'FNTunnel', 'vendor', 'hev');
+  const service = new TunHostService({
+    config: serviceConfig(),
+    socks: { host: '127.0.0.1', port: 1080 },
+    tokenFile,
+    exePath,
+    hevDir,
+    hostClient: {
+      async status() { return { ok: true, version: TUN_HOST_VERSION, running: false }; },
+      async start(params) {
+        starts += 1;
+        return { ok: true, running: true, pid: 9, routes: params.routes, lastError: null };
+      },
+      async stop() { return { ok: true }; },
+    },
+    // Simulates sc qc reporting the previous source-checkout image.
+    checkServicePath: async () => false,
+    exec: async (file, args) => {
+      assert.equal(file, 'powershell.exe');
+      const index = args.indexOf('-File');
+      assert.ok(index >= 0);
+      generatedScript = fs.readFileSync(args[index + 1], 'utf8');
+      return { stdout: '', stderr: '' };
+    },
+  });
+  const status = await service.start();
+  assert.equal(status.running, true);
+  assert.equal(starts, 1);
+  assert.ok(generatedScript.includes(exePath), 'service image is rebound to the installed TunHost.exe');
+  assert.ok(generatedScript.includes(hevDir), 'service vendor directory is rebound to the installed layout');
+  assert.match(generatedScript, /sc\.exe delete \$name/);
 });
 
 test('TunHostService turns a canceled UAC prompt into a clear error', async (t) => {

@@ -12,7 +12,11 @@ test('the example config loads with safe defaults', () => {
   assert.deepEqual(config.listen, { host: '0.0.0.0', port: 18081 });
   assert.equal(config.path, '/wisp/');
   assert.equal(config.authorization.required, true);
+  assert.equal(config.authorization.deny_by_default, true);
+  assert.deepEqual(config.authorization.devices, []);
+  assert.deepEqual(config.policy.allowed_targets, []);
   assert.equal(config.policy.allow_unsafe_targets, false);
+  assert.equal(config.setupRequired, true);
   assert.equal(config.policy.limits.dial_timeout_ms, 10000);
   assert.equal(config.logging.level, 'info');
 });
@@ -45,6 +49,7 @@ test('device and policy fields are loaded from an explicit config', () => {
     assert.deepEqual(config.authorization.devices, [
       { deviceId: 'dev-test-01', token: 'test-device-token' },
     ]);
+    assert.equal(config.setupRequired, false);
     assert.equal(config.policy.allow_unsafe_targets, false);
     assert.deepEqual(config.policy.allowed_targets, [
       { cidr: '10.0.0.0/8', tcp_ports: 'all', udp_ports: 'all' },
@@ -70,19 +75,41 @@ test('normalizePath enforces leading and trailing slashes', () => {
   assert.equal(normalizePath('/wisp/'), '/wisp/');
 });
 
-test('a required authorization with no devices is rejected', () => {
+test('required authorization without devices enters first-run setup mode', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-tunnel-config-'));
   const file = path.join(dir, 'config.json');
   try {
     fs.writeFileSync(file, JSON.stringify({ authorization: { required: true } }));
-    assert.throws(() => loadConfig(file), /no devices/);
+    const setupConfig = loadConfig(file);
+    assert.equal(setupConfig.setupRequired, true);
+    assert.deepEqual(setupConfig.authorization.devices, []);
+    assert.equal(setupConfig.authorization.required, true);
     fs.writeFileSync(
       file,
       JSON.stringify({
         authorization: { devices: [{ device_id: 'd1', token: 'short' }] },
       }),
     );
-    assert.throws(() => loadConfig(file), /at least 8 chars/);
+    assert.throws(() => loadConfig(file), /at least 16 chars/);
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        authorization: {
+          devices: [{ device_id: 'd1', token: 'fn-tunnel-demo-token' }],
+        },
+      }),
+    );
+    assert.throws(() => loadConfig(file), /must not use the public demo token/);
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        authorization: {
+          devices: [{ device_id: 'd1', token: 'fn-tunnel-demo-token'.toUpperCase() }],
+        },
+      }),
+    );
+    // Case variations of the retired public token are rejected too.
+    assert.throws(() => loadConfig(file), /must not use the public demo token/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

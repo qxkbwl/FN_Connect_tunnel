@@ -10,15 +10,15 @@ import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:shared_preferences/shared_preferences.dart';
 
 const String defaultLoginUrl = 'https://5ddd.com/example-fn-id';
-// Public demo token shared by the sample gateway and both clients. Production
-// deployments should replace it in the gateway config and in each client.
-const String defaultDeviceToken = 'fn-tunnel-demo-token';
+// There is no default device token. The first-run security setup page on the
+// gateway generates/sets a private key; each client must enter that key.
+const String defaultDeviceToken = '';
 const int maxCookieHeaderLength = 16384;
 const String tutorialSeenPrefsKey = 'fn_tunnel_tutorial_seen_v1';
 
 bool isValidDeviceToken(String value) {
   final token = value.trim();
-  if (token.length < 8 || token.length > 512) return false;
+  if (token.length < 16 || token.length > 512) return false;
   return !RegExp(r'[\s\u0000-\u001f\u007f]').hasMatch(token);
 }
 

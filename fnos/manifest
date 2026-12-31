@@ -1,7 +1,7 @@
 appname=fn-tunnel-gateway
-version=1.0.2
+version=1.0.3
 display_name=FN Tunnel 网关
-desc=免费隧道：本应用通过飞牛 FN Connect 为 Windows / Android 客户端提供免费的内网接入隧道，不额外收费；隧道速率取决于 FN Connect 的速率（以 FN Connect 实际带宽为准）。<br/>Windows 客户端 Release 下载页：<a href="https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.1.0">Windows Release v1.1.0</a><br/>Android App Release 下载页：<a href="https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.1.0">Android Release v1.1.0</a>
+desc=免费隧道：本应用通过飞牛 FN Connect 为 Windows / Android 客户端提供免费的内网接入隧道，不额外收费；隧道速率取决于 FN Connect 的速率（以 FN Connect 实际带宽为准）。首次安装后需在网关网页完成首次安全设置：设置独立设备密钥并明确填写允许访问的目标网段/端口（默认拒绝全部内网目标，设置完成后网页锁定）；请通过 FN Connect 快捷访问/防火墙开放或映射 18081 端口，勿将 18081 直接暴露到公网。<br/>Windows 客户端 Release 下载页：<a href="https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.1.0">Windows Release v1.1.0</a><br/>Android App Release 下载页：<a href="https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.1.0">Android Release v1.1.0</a>
 source=thirdparty
 platform=all
 maintainer=FN Connect Tunnel
@@ -13,4 +13,4 @@ service_port=18081
 checkport=true
 ctl_stop=true
 disable_authorization_path=true
-changelog=1.0.2：应用说明明确为免费隧道、速率取决于 FN Connect 速率，并补充 Windows 客户端与 Android App 的 Release 下载页地址；网络复用系统 trim-default（同 1.0.1）。
+changelog=1.0.3：安全整改——移除公开默认设备令牌与默认全网段 ACL；新增首次启动网页设置独立访问密钥与允许访问目标（拒绝公开示例令牌、设置后锁定、默认拒绝全部内网目标），并提示开放/映射 18081 端口且勿直接暴露公网；保留 trim-default 网络复用。

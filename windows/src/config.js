@@ -3,9 +3,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-// Public demo token shared by the sample gateway and both clients. Replace it
-// on any production gateway before publishing your own credentials.
-const DEFAULT_DEVICE_TOKEN = 'fn-tunnel-demo-token';
+// No built-in device token: the gateway's first-run security page generates
+// the access key, and each client must be given that key explicitly.
+const DEFAULT_DEVICE_TOKEN = '';
 
 const DEFAULTS = Object.freeze({
   entryUrl: '',
@@ -18,7 +18,7 @@ const DEFAULTS = Object.freeze({
     enabled: false,
     mode: 'host',
     hostPort: 18091,
-    autoStart: true,
+    autoStart: false,
     name: 'FNTunnel',
     mtu: 1500,
     ipv4: '198.51.100.1',
@@ -104,7 +104,7 @@ function loadConfig(file) {
       enabled: merged.tun.enabled === true,
       mode: merged.tun.mode === 'direct' ? 'direct' : 'host',
       hostPort: Number(merged.tun.hostPort ?? 18091),
-      autoStart: merged.tun.autoStart !== false,
+      autoStart: merged.tun.autoStart === true,
       name: String(merged.tun.name ?? 'FNTunnel'),
       mtu: Number(merged.tun.mtu ?? 1500),
       ipv4: String(merged.tun.ipv4 ?? '198.51.100.1'),

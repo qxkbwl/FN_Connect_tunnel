@@ -15,7 +15,29 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 
-const VENDOR_DIR = path.join(__dirname, '..', 'vendor', 'hev');
+// Prefer the actual installed layout when the client runs from
+// %LOCALAPPDATA%\FNTunnel; source checkouts keep using their own vendor/bin
+// directories for development. The service is registered with these absolute
+// paths, so an installed app must never bind it back into a source checkout.
+function resolveTunRuntimePaths({
+  appRoot = path.join(__dirname, '..'),
+  localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
+  exists = fs.existsSync,
+} = {}) {
+  const root = path.resolve(appRoot);
+  const installedRoot = path.resolve(localAppData, 'FNTunnel');
+  const installed = root.toLowerCase() === installedRoot.toLowerCase()
+    || (exists(path.join(root, 'node.exe')) && exists(path.join(root, 'src', 'main.js')));
+  return {
+    installed,
+    appRoot: root,
+    hostExe: path.join(root, 'bin', 'TunHost.exe'),
+    hevDir: path.join(root, 'vendor', 'hev'),
+  };
+}
+
+const TUN_RUNTIME_PATHS = resolveTunRuntimePaths();
+const VENDOR_DIR = TUN_RUNTIME_PATHS.hevDir;
 const HEV_EXE = path.join(VENDOR_DIR, 'hev-socks5-tunnel.exe');
 const WINTUN_DLL = path.join(VENDOR_DIR, 'wintun.dll');
 
@@ -270,6 +292,16 @@ class TunService {
     return this._run(() => this._start());
   }
 
+  // At app launch the direct mode may only start when already elevated: it
+  // cannot prompt for UAC on its own, and an unattended launch must not hang
+  // on an elevation dialog. Non-admin launches stay idle until the user starts
+  // the client explicitly as Administrator and uses the switch.
+  async autoStart() {
+    if (process.platform !== 'win32') return this.status;
+    if (!(await this._isAdmin())) return this.status;
+    return this.start();
+  }
+
   async stop() {
     return this._run(() => this._stop());
   }
@@ -420,12 +452,42 @@ const TUN_HOST_PORT = 18091;
 const TUN_HOST_SERVICE = 'FNTunnelTun';
 // Must match TunHost.HostVersion in native/TunHost/Program.cs.
 const TUN_HOST_VERSION = '4';
-const TUN_HOST_EXE = path.join(__dirname, '..', 'bin', 'TunHost.exe');
+const TUN_HOST_EXE = TUN_RUNTIME_PATHS.hostExe;
 const TUN_HOST_LOG = path.join(
   process.env.ProgramData || 'C:\\ProgramData',
   'FNTunnel',
   'tunhost.log',
 );
+
+// Windows service creation pins the absolute executable path. `sc qc` exposes
+// that path without elevation, so an installed client can detect a service
+// left behind by an old source checkout before deciding whether to start it.
+function parseServiceExecutable(output) {
+  for (const line of String(output || '').split(/\r?\n/)) {
+    const match = line.match(/"([^"]+\.exe)"\s+service(?:\s|$)/i);
+    if (match) return match[1];
+  }
+  return '';
+}
+
+async function queryServiceExecutable(service, exec = execFileP) {
+  try {
+    const { stdout } = await exec('sc.exe', ['qc', service]);
+    return parseServiceExecutable(stdout);
+  } catch {
+    return '';
+  }
+}
+
+function sameExecutablePath(a, b) {
+  const normalize = (value) => {
+    let s = String(value || '').trim().replace(/^"+|"+$/g, '').replace(/\//g, '\\');
+    while (s.length > 1 && s.endsWith('\\')) s = s.slice(0, -1);
+    return s.toLowerCase();
+  };
+  const left = normalize(a);
+  return Boolean(left) && left === normalize(b);
+}
 
 // Turn a raw failure into something the UI can explain: a short title, a
 // hint about what to do about it, and a localized summary. The raw text stays
@@ -741,6 +803,7 @@ class TunHostService {
     exePath = TUN_HOST_EXE,
     hevDir = VENDOR_DIR,
     service = TUN_HOST_SERVICE,
+    checkServicePath = null,
   }) {
     this.config = config;
     this.socks = socks;
@@ -752,6 +815,17 @@ class TunHostService {
     this.exePath = exePath;
     this.hevDir = hevDir;
     this._exec = exec;
+    this._checkServicePath = checkServicePath || (async (host = null) => {
+      // Newer hosts can report their own image path directly; the shipped
+      // protocol-4 host does not, so fall back to the service manager.
+      if (host && typeof host.imagePath === 'string' && host.imagePath) {
+        return sameExecutablePath(host.imagePath, this.exePath);
+      }
+      const actual = await queryServiceExecutable(this.service, this._exec);
+      // If the service manager cannot be queried, do not force a UAC reinstall
+      // on every start; the explicit reset below still fixes a known mismatch.
+      return actual ? sameExecutablePath(actual, this.exePath) : true;
+    });
     this._host = hostClient || new TunHostClient({ port, tokenFile });
     this._refreshInFlight = null;
     this._status = {
@@ -778,10 +852,10 @@ class TunHostService {
     return this.status;
   }
 
-  async start() {
+  async start({ allowInstall = true } = {}) {
     const routes = assertRoutesSafe(this.config.routes || [], os.networkInterfaces());
     assertEntryNotCaptured(routes, this.entryHost);
-    await this._ensureHost();
+    if (allowInstall) await this._ensureHost();
     const routeList = routes.map((r) => `${r.addr}/${r.prefix}`);
     this.log?.info('tun.request', {
       name: this.config.name,
@@ -832,7 +906,22 @@ class TunHostService {
       };
       return this.status;
     }
-    return this.start();
+    let pathMatches = false;
+    try {
+      pathMatches = await this._checkServicePath(host);
+    } catch (err) {
+      this.log?.warn('tun.host_path_check_failed', { error: err.message });
+    }
+    if (!pathMatches) {
+      this._status = {
+        ...this._status,
+        lastError: 'TUN 服务仍指向旧的安装路径，点击「启动虚拟网卡」会重新绑定到当前安装目录（需要管理员权限）。',
+      };
+      return this.status;
+    }
+    // Never take the install/elevation path from autoStart: if the service
+    // disappears between the probe and the request, simply stay idle.
+    return this.start({ allowInstall: false });
   }
 
   async stop() {
@@ -875,7 +964,17 @@ class TunHostService {
 
   async _ensureHost() {
     const current = await this._host.status().catch(() => null);
-    if (current && current.version === TUN_HOST_VERSION) return;
+    if (current && current.version === TUN_HOST_VERSION) {
+      let pathMatches = true;
+      try {
+        pathMatches = await this._checkServicePath(current);
+      } catch (err) {
+        pathMatches = false;
+        this.log?.warn('tun.host_path_check_failed', { error: err.message });
+      }
+      if (pathMatches) return;
+      this.log?.info('tun.host_rebind', { service: this.service, exe: this.exePath });
+    }
     if (!fs.existsSync(this.tokenFile)) {
       fs.mkdirSync(path.dirname(this.tokenFile), { recursive: true });
       fs.writeFileSync(this.tokenFile, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
@@ -921,14 +1020,19 @@ module.exports = {
   TUN_HOST_PORT,
   TUN_HOST_SERVICE,
   TUN_HOST_VERSION,
+  TUN_RUNTIME_PATHS,
   assertEntryNotCaptured,
   assertRoutesSafe,
   buildHevConfig,
   classifyTunError,
   installScript,
+  parseServiceExecutable,
   parseCidr,
+  queryServiceExecutable,
   readTunHostLog,
+  resolveTunRuntimePaths,
   routeArgs,
+  sameExecutablePath,
   TunHostClient,
   TunHostService,
   TunService,

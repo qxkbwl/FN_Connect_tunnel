@@ -49,6 +49,7 @@
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
     .dot.ok { background: var(--accent); }
     code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+    .locked { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 13px; }
   </style>
 </head>
 <body>
@@ -57,6 +58,7 @@
     <p>This is the private tunnel entry point. Access is restricted to authorized devices.</p>
     <p>The tunnel endpoint is <code>/wisp/</code>. Use the FN Connect client application to connect.</p>
     <div class="status"><span class="dot" id="dot"></span><span id="label">checking gateway status...</span></div>
+    <p class="locked">Initial security setup is complete and locked. This page does not show or allow changing the device key or access policy. To change them, edit <code>config.json</code> over SSH and restart the app.</p>
     <section id="bridge" hidden>
       <h2>Device authorization</h2>
       <p>Paste the device token issued by your administrator to authorize this computer. It is handed to the desktop client through the native bridge and stored with Windows DPAPI; this page never keeps it.</p>
@@ -65,37 +67,6 @@
       <p id="bridge-msg"></p>
     </section>
   </main>
-  <script>
-    fetch('/healthz', { cache: 'no-store' })
-      .then(function (r) { return r.json(); })
-      .then(function (body) {
-        var ok = body && body.status === 'ok';
-        document.getElementById('dot').className = 'dot' + (ok ? ' ok' : '');
-        document.getElementById('label').textContent = ok ? 'gateway is running' : 'gateway status unknown';
-      })
-      .catch(function () {
-        document.getElementById('label').textContent = 'gateway is unreachable';
-      });
-
-    // Device authorization is only available when this page runs inside the
-    // desktop client's WebView2 bridge. The native side injects the bridge
-    // only on this approved origin, never on the FN login pages.
-    (function () {
-      var section = document.getElementById('bridge');
-      var input = document.getElementById('bridge-token');
-      var msg = document.getElementById('bridge-msg');
-      function show() { section.hidden = false; }
-      document.addEventListener('fn-tunnel-bridge-ready', show);
-      if (window.__fnTunnelBridge) show();
-      document.getElementById('bridge-send').onclick = function () {
-        if (!window.__fnTunnelBridge) { msg.textContent = 'Open this page from the desktop client to authorize.'; return; }
-        var token = input.value.trim();
-        if (!token) { msg.textContent = 'Enter the device token first.'; return; }
-        window.__fnTunnelBridge.postToken(token);
-        input.value = '';
-        msg.textContent = 'Token sent to the desktop client. You can close this window.';
-      };
-    })();
-  </script>
+  <script src="/index.js" defer></script>
 </body>
 </html>

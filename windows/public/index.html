@@ -55,7 +55,9 @@
     .tunToggleHint { font-size: 12px; opacity: .85; }
     .tunToggle.on { background: #2e7d32; border-color: #2e7d32; color: #fff; }
     .tunToggle.off { background: #1565c0; border-color: #1565c0; color: #fff; }
+    .tunToggle.pending { background: #ef6c00; border-color: #ef6c00; color: #fff; }
     .tunToggle.err { border-color: #c62828; color: #c62828; }
+    .tunToggle.disabled { background: transparent; border-color: rgba(127,127,127,.35); color: inherit; }
     button:disabled { opacity: .55; cursor: not-allowed; }
     button[aria-busy="true"] { cursor: progress; }
     button[aria-busy="true"]::before {
@@ -153,8 +155,8 @@
           <p class="sectionTitle">第二步：填写登录页地址与设备令牌</p>
           <p>打开「FN Connect 登录」→「登录页地址」，填入飞牛的默认登录地址（也就是 FN 设置的地址），例如
             <code>https://5ddd.com/&lt;FN ID&gt;</code>，修改后会自动保存。</p>
-          <p>打开「FN Connect 登录」→「设备令牌」，可保留仓库内置的公开示例令牌 <code>fn-tunnel-demo-token</code>（对应 <code>linux/config/config.example.json</code> 的默认设备令牌）；若你的网关已改用私有令牌，则填入网关 <code>config.json</code> 中为客户端登记的令牌（对应 <code>authorization.devices[].token</code>），填好后会自动保存。</p>
-          <p class="hint">仓库三端默认使用公开示例令牌 <code>fn-tunnel-demo-token</code>；生产部署请为每台网关、每个设备生成独立随机令牌并同步填写。</p>
+          <p>打开「FN Connect 登录」→「设备令牌」，填入访问密钥。首次部署后请在网关网页（首次安全设置页）生成/设置访问密钥，并把该密钥填入客户端「设备令牌」，填好后会自动保存。旧公开示例令牌已被网关拒绝，不能再使用。</p>
+          <p class="hint">每台网关、每个设备请使用独立随机访问密钥；设备令牌会通过 Windows DPAPI 加密保存。</p>
           <p class="hint">所有页面修改后都会自动保存并生效，无需再点保存按钮。</p>
         </div>
 
@@ -166,9 +168,11 @@
         </div>
 
         <div class="card tutorialCard">
-          <p class="sectionTitle">第四步：开启虚拟网卡与分流路由</p>
-          <p>打开「状态」，在「路由网段」中填写需要走隧道的网段（例如 <code>192.168.1.0/24</code>），修改后会自动保存；然后点击大号「虚拟网卡开关」。开关开启时会自动连接隧道网关并启动虚拟网卡，关闭时会自动断开网关并停止虚拟网卡，无需再单独点击连接按钮。</p>
+          <p class="sectionTitle">第四步：启用并开启虚拟网卡与分流路由</p>
+          <p><strong>虚拟网卡默认禁用</strong>（<code>config.json</code> 中 <code>tun.enabled</code> 为 <code>false</code>）。此时「状态」页会明确显示「已禁用」，不显示可操作的虚拟网卡开关，也不会初始化 TUN 服务。需要使用虚拟网卡时，请先在 <code>config.json</code> 的 <code>tun</code> 中把 <code>enabled</code> 设为 <code>true</code>，保存后重启客户端。</p>
+          <p>启用后打开「状态」，在「路由网段」中填写需要走隧道的网段（例如 <code>192.168.1.0/24</code>），修改后会自动保存；然后点击大号「虚拟网卡开关」。开关开启时会自动连接隧道网关并启动虚拟网卡，关闭时会自动断开网关并停止虚拟网卡，无需再单独点击连接按钮。</p>
           <p class="hint">仅白名单网段进入虚拟网卡，其余流量不受影响。首次启动会弹出一次管理员权限确认（UAC）。如果检测到电脑与网关处于同一内网（或分流路由与本机网络重叠），会提示「已经在内网，不能启动隧道服务」并禁止启动。</p>
+          <p class="hint"><code>tun.autoStart</code> 默认是 <code>false</code>，应用启动时不会自动启动虚拟网卡，也不会自动连接隧道网关。若显式设置为 <code>true</code>，应用启动时只会在通过内网检测、SOCKS5 正在监听，且 host 模式服务已安装并与当前版本/安装路径一致（或 direct 模式客户端已以管理员身份运行）时尝试启动虚拟网卡；该过程不会自动连接隧道网关，也不会弹出 UAC。未安装服务或条件不满足时保持关闭，仍需点击开关显式启动。</p>
         </div>
       </section>
 
@@ -256,26 +260,29 @@
             <p class="sectionTitle" style="margin:0;">虚拟网卡服务</p>
             <button id="tunUninstall" class="small" type="button">卸载</button>
           </div>
-          <button id="tunToggle" class="tunToggle off" type="button" aria-pressed="false">
-            <span class="tunToggleLabel">虚拟网卡开关（同时控制隧道网关）</span>
-            <span class="tunToggleState" id="tunToggleState">关</span>
-            <span class="tunToggleHint" id="tunToggleHint">已关闭 · 点击开启（同时连接网关）</span>
-          </button>
-          <hr class="divider" />
-          <dl>
-            <dt>运行</dt><dd id="tunState">未配置</dd>
-            <dt>网卡</dt><dd id="tunName">—</dd>
-            <dt>已生效路由</dt><dd id="tunRoutes">—</dd>
-          </dl>
+          <p class="hint" id="tunDisabledNote">正在读取虚拟网卡配置…</p>
+          <div id="tunControls" hidden>
+            <button id="tunToggle" class="tunToggle off" type="button" aria-pressed="false">
+              <span class="tunToggleLabel">虚拟网卡开关（同时控制隧道网关）</span>
+              <span class="tunToggleState" id="tunToggleState">关</span>
+              <span class="tunToggleHint" id="tunToggleHint">已关闭 · 点击开启（同时连接网关）</span>
+            </button>
+            <hr class="divider" />
+            <dl>
+              <dt>运行</dt><dd id="tunState">未配置</dd>
+              <dt>网卡</dt><dd id="tunName">—</dd>
+              <dt>已生效路由</dt><dd id="tunRoutes">—</dd>
+            </dl>
 
-          <hr class="divider" />
+            <hr class="divider" />
 
-          <p class="sectionTitle">路由网段（走隧道的内网）</p>
-          <div class="row">
-            <input id="routesInput" class="textInput" placeholder="192.168.1.0/24, 10.0.0.0/8" spellcheck="false" aria-label="TUN 路由网段" />
+            <p class="sectionTitle">路由网段（走隧道的内网）</p>
+            <div class="row">
+              <input id="routesInput" class="textInput" placeholder="192.168.1.0/24, 10.0.0.0/8" spellcheck="false" aria-label="TUN 路由网段" />
+            </div>
+            <div class="hint" id="routesMsg">修改后自动保存并立即生效。</div>
+            <p class="hint">只有这里列出的网段会被路由进虚拟网卡，其余流量仍走物理网卡。修改后如果虚拟网卡正在运行会立即重启生效。点击上方开关会自动连接隧道网关并启动虚拟网卡，关闭时自动断开网关并停止虚拟网卡；首次启动会弹出一次管理员确认（UAC）。如果检测到电脑与网关处于同一内网（或分流路由与本机网段重叠），会提示「已经在内网，不能启动隧道服务」并禁止启动。</p>
           </div>
-          <div class="hint" id="routesMsg">修改后自动保存并立即生效。</div>
-          <p class="hint">只有这里列出的网段会被路由进虚拟网卡，其余流量仍走物理网卡。修改后如果虚拟网卡正在运行会立即重启生效。点击上方开关会自动连接隧道网关并启动虚拟网卡，关闭时自动断开网关并停止虚拟网卡；首次启动会弹出一次管理员确认（UAC）。如果检测到电脑与网关处于同一内网（或分流路由与本机网段重叠），会提示「已经在内网，不能启动隧道服务」并禁止启动。</p>
         </div>
       </section>
 
@@ -305,7 +312,7 @@
         <div class="card">
           <p class="sectionTitle">设备令牌</p>
           <div class="row">
-            <input id="tokenInput" class="textInput" type="password" placeholder="粘贴网关登记的设备令牌" spellcheck="false" autocomplete="off" aria-label="设备令牌" />
+            <input id="tokenInput" class="textInput" type="password" placeholder="粘贴网关首次安全设置页生成/设置的访问密钥" spellcheck="false" autocomplete="off" aria-label="设备令牌" />
           </div>
           <div class="hint" id="tokenMsg"></div>
           <p class="hint">修改后自动保存并生效。设备令牌用 Windows DPAPI 加密保存，不会显示在页面或日志中。</p>
@@ -695,6 +702,8 @@
     let autoConnectPending = false;
     let tunBusy = false;
     let tunBusyHint = '';
+    let lastTunRunning = false;
+    let lastGatewayReady = false;
 
     function failureNodes(failures) {
       const nodes = [];
@@ -814,25 +823,59 @@
         $('failures').replaceChildren(...failureNodes(fails));
 
         const t = s.tun;
+        const tunEnabled = s.tunEnabled !== false;
+        const gatewayReady = s.state === 'READY';
+        const tunRunning = Boolean(t && t.running);
+        lastGatewayReady = gatewayReady;
+        lastTunRunning = tunRunning;
+        const toggleOn = tunRunning && gatewayReady;
         const toggle = $('tunToggle');
-        toggle.className = 'tunToggle ' + (!t ? 'off' : t.running ? 'on' : t.lastError ? 'err' : 'off');
-        toggle.setAttribute('aria-pressed', t && t.running ? 'true' : 'false');
-        if (tunBusy) {
+        const controls = $('tunControls');
+        const uninstall = $('tunUninstall');
+        const disabledNote = $('tunDisabledNote');
+        controls.hidden = !tunEnabled;
+        uninstall.hidden = !tunEnabled || !t;
+        disabledNote.hidden = tunEnabled;
+        if (!tunEnabled) {
+          disabledNote.textContent = '虚拟网卡已在配置中禁用（tun.enabled=false）。如需使用，请在 config.json 中将 tun.enabled 设为 true 并重启客户端。';
+        }
+        toggle.disabled = !tunEnabled || !t || tunBusy;
+        toggle.setAttribute('aria-disabled', toggle.disabled ? 'true' : 'false');
+        toggle.className = 'tunToggle ' + (
+          !tunEnabled ? 'disabled'
+            : !t ? 'off'
+              : tunRunning ? (gatewayReady ? 'on' : 'pending')
+                : t.lastError ? 'err' : 'off'
+        );
+        toggle.setAttribute('aria-pressed', toggleOn ? 'true' : 'false');
+        if (!tunEnabled) {
+          $('tunToggleState').textContent = '已禁用';
+          $('tunToggleHint').textContent = '虚拟网卡已在配置中禁用';
+          $('tunState').textContent = '已禁用';
+        } else if (tunBusy) {
           $('tunToggleState').textContent = '…';
           $('tunToggleHint').textContent = tunBusyHint;
           $('tunState').textContent = tunBusyHint;
+        } else if (!t) {
+          $('tunToggleState').textContent = '未就绪';
+          $('tunToggleHint').textContent = '虚拟网卡尚未初始化 · 请确认 SOCKS5 正在监听后重启客户端';
+          $('tunState').textContent = '未就绪（SOCKS5 未监听或 TUN 未初始化）';
+        } else if (tunRunning && !gatewayReady) {
+          $('tunToggleState').textContent = '待连接';
+          $('tunToggleHint').textContent = '虚拟网卡已启动，隧道网关未连接 · 点击连接网关';
+          $('tunState').textContent = `运行中 (pid ${t.pid}；网关未连接)`;
         } else {
-          $('tunToggleState').textContent = !t ? '未配置' : t.running ? '开' : t.lastError ? '异常' : '关';
-          $('tunToggleHint').textContent = !t ? '虚拟网卡未配置'
-            : t.running ? '运行中 · 点击关闭（同时断开网关）'
-              : t.lastError ? '异常 · 点击重试（同时连接网关）'
-                : '已关闭 · 点击开启（同时连接网关）';
-          $('tunState').textContent = t
-            ? (t.running ? `运行中 (pid ${t.pid})` : (t.lastError ? `未运行：${friendlyError(t.lastError)}` : '未运行'))
-            : '未配置';
+          $('tunToggleState').textContent = t.running ? '开' : t.lastError ? '异常' : '关';
+          $('tunToggleHint').textContent = t.running ? '运行中 · 点击关闭（同时断开网关）'
+            : t.lastError ? (gatewayReady ? '异常 · 点击重试（网关已连接）' : '异常 · 点击重试（同时连接网关）')
+              : (gatewayReady ? '已关闭 · 点击开启虚拟网卡（网关已连接）' : '已关闭 · 点击开启（同时连接网关）');
+          $('tunState').textContent = t.running
+            ? `运行中 (pid ${t.pid})`
+            : (t.lastError ? `未运行：${friendlyError(t.lastError)}` : '未运行');
         }
-        $('tunName').textContent = t ? t.name : '—';
-        $('tunRoutes').textContent = t && t.routes && t.routes.length ? t.routes.join(', ') : '无';
+        $('tunName').textContent = tunEnabled && t ? t.name : '—';
+        $('tunRoutes').textContent = tunEnabled && t && t.routes && t.routes.length ? t.routes.join(', ') : '无';
+        $('routesInput').disabled = !tunEnabled;
 
         if (!fieldBusy('socks')) {
           const socksListen = s.socks5 || s.socks5Listen;
@@ -937,16 +980,23 @@
       setMsg('fwdMsg', '填写完整后自动保存。', false);
     });
     onClick($('tunToggle'), async () => {
-      const wasOn = $('tunToggle').getAttribute('aria-pressed') === 'true';
+      // TUN can be running without the gateway after autoStart. In that state
+      // the switch is "待连接", so clicking it connects the gateway and keeps
+      // the already-running TUN; only a fully-on TUN+gateway pair is stopped.
+      const stopBoth = lastTunRunning && lastGatewayReady;
       tunBusy = true;
-      tunBusyHint = wasOn
+      tunBusyHint = stopBoth
         ? '正在断开隧道网关并关闭虚拟网卡…'
-        : '正在连接隧道网关并开启虚拟网卡…（首次会弹出 UAC 确认）';
-      $('tunToggleState').textContent = wasOn ? '正在关闭…' : '正在连接…';
+        : lastTunRunning
+          ? '正在连接隧道网关…'
+          : lastGatewayReady
+            ? '正在开启虚拟网卡…'
+            : '正在连接隧道网关并开启虚拟网卡…（首次会弹出 UAC 确认）';
+      $('tunToggleState').textContent = stopBoth ? '正在关闭…' : lastTunRunning ? '正在连接…' : '正在开启…';
       $('tunToggleHint').textContent = tunBusyHint;
       $('tunState').textContent = tunBusyHint;
       try {
-        const r = await fetch(wasOn ? '/api/tun/stop' : '/api/tun/start', {
+        const r = await fetch(stopBoth ? '/api/tun/stop' : '/api/tun/start', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: '{}',

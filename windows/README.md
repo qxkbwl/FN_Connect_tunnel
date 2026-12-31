@@ -40,8 +40,8 @@ windows/
 ```powershell
 cd windows
 npm install
-copy config.example.json config.json   # 编辑 entryUrl / portForwards;默认已带设备令牌
-# 如需覆盖令牌:$env:FN_TUNNEL_TOKEN = "<设备令牌>"
+copy config.example.json config.json   # 编辑 entryUrl / portForwards;deviceToken 留待填写访问密钥
+# 也可用环境变量覆盖:$env:FN_TUNNEL_TOKEN = "<访问密钥/设备令牌>"
 node src/main.js --config config.json
 ```
 
@@ -60,10 +60,12 @@ node src/main.js --config config.json
 | `entryUrl` | 网关 WebSocket 基地址,如 `wss://<应用域名>` |
 | `path` | WebSocket 路径,默认 `/wisp/` |
 | `insecure` | 仅开发用:跳过 TLS 证书校验(默认 `false`,生产禁止) |
-| `deviceToken` | 设备令牌,默认 `fn-tunnel-demo-token`(仓库公开示例令牌,三端开箱演示用);生产请填网关 `config.json` 中为该设备登记的随机令牌,每台网关/每个设备使用独立令牌;也可用环境变量 `FN_TUNNEL_TOKEN` 覆盖 |
+| `deviceToken` | 设备令牌,默认留空。首次部署后请在网关网页(首次安全设置页)生成/设置访问密钥,并把该密钥填入客户端「设备令牌」;每台网关、每个设备使用独立随机密钥,旧公开示例令牌已被网关拒绝。也可用环境变量 `FN_TUNNEL_TOKEN` 覆盖 |
 | `socks5.listen` | 本地 SOCKS5 监听,默认 `127.0.0.1:1080` |
 | `portForwards[]` | `{ listen, target }`,仅监听回环 |
-| `tun.enabled` | 虚拟网卡启用标记,默认 `false`;实际启停由「状态」页的虚拟网卡开关控制,需 `socks5` 在监听,首次开启会弹出一次 UAC 安装常驻服务 |
+| `tun.enabled` | 是否启用虚拟网卡功能,默认 `false`。为 `false` 时不初始化 TUN 服务、不执行自动启动,控制页明确显示「已禁用」并隐藏可操作开关;设为 `true` 并重启客户端后才显示开关 |
+| `tun.mode` | `host`(默认,由常驻 Windows 服务 `FNTunnelTun` 启动,首次显式开启会弹出一次 UAC)或 `direct`(进程内直接启动,客户端须以管理员身份运行) |
+| `tun.autoStart` | 应用启动时是否尝试自动启动虚拟网卡,默认 `false`。仅 `tun.enabled=true`、`socks5` 在监听且通过内网检测时生效;不会自动连接隧道网关,也不会弹 UAC:`host` 模式要求服务已安装、版本匹配且指向当前安装目录,`direct` 模式要求客户端已具备管理员权限。不满足时保持关闭,仍需用开关显式启动 |
 | `tun.name` | Wintun 网卡名,默认 `FNTunnel` |
 | `tun.mtu` / `tun.ipv4` / `tun.ipv6` | 虚拟网卡参数,默认 `1500` / `198.51.100.1` / `fc00::1` |
 | `tun.routes[]` | 路由进虚拟网卡的白名单网段(如 `192.168.1.0/24`),其余流量不受影响 |
@@ -80,8 +82,14 @@ node src/main.js --config config.json
 ## 虚拟网卡(TUN)
 
 「状态」页的大号「虚拟网卡开关」同时控制隧道网关与虚拟网卡:开启时自动连接隧道网关并启动虚拟网卡,
-关闭时自动停止虚拟网卡并断开隧道网关。不再提供单独的连接/断开隧道网关按钮;应用启动时默认不自动连接、
-也不自动启动隧道或虚拟网卡,均由该开关触发。
+关闭时自动停止虚拟网卡并断开隧道网关。不再提供单独的连接/断开隧道网关按钮;应用启动时默认不自动连接隧道网关、
+也不自动启动虚拟网卡(`tun.autoStart` 默认 `false`),均由该开关触发。`tun.enabled=false` 时不会创建 TUN 服务,
+控制页会明确显示「已禁用」而不是一个看起来可点击的开关,配置写回也只更新 `tun.routes`,不会改写 `enabled`/`autoStart`。
+
+若显式设置 `tun.autoStart=true`,应用启动时只会在 `tun.enabled=true`、SOCKS5 已监听且通过内网检测时尝试启动虚拟网卡。
+它不会自动连接隧道网关,也不会弹出 UAC:host 模式要求 `FNTunnelTun` 服务已安装、版本匹配且映像路径指向当前安装目录;
+direct 模式要求客户端进程已有管理员权限,否则保持空闲。若自动启动只启动了虚拟网卡而网关尚未连接,开关显示「待连接」,
+点击后只连接网关并保持/确保虚拟网卡运行;未安装服务或任何安全条件不满足时不会自动安装或提权,仍需首次显式点击开关。
 
 虚拟网卡用 [hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel)(MIT)
 创建 Wintun 虚拟网卡,并把 `tun.routes` 里的网段路由进去;网卡内的连接会被送进本地 SOCKS5,
@@ -90,7 +98,13 @@ WSS 连接也卷进隧道。
 
 首次开启虚拟网卡时会弹出一次 UAC 确认,由提权脚本安装并启动常驻 Windows 服务 `FNTunnelTun`
 (`TunHost.exe`),之后开关虚拟网卡不再提权;客户端通过本机回环端口 `127.0.0.1:18091` 和每用户令牌
-驱动该服务。仅升级/重装后服务版本过期或点击卸载时才需要再次管理员权限。
+驱动该服务。仅升级/重装后服务版本过期或服务映像仍指向旧目录、或点击卸载时才需要再次管理员权限。
+
+服务命令行绑定的是绝对路径:安装版从 `%LOCALAPPDATA%\FNTunnel` 启动时使用
+`%LOCALAPPDATA%\FNTunnel\bin\TunHost.exe` 和 `%LOCALAPPDATA%\FNTunnel\vendor\hev`(自定义安装目录则使用实际安装根目录);
+源码目录运行 `node src\main.js` 时仍使用源码目录下的 `bin`/`vendor`。如果本机服务仍是旧源码目录或旧安装目录的路径,
+启动时的自动启动会检测到路径不匹配并跳过(不弹 UAC);首次显式点击开关时提权脚本会按当前安装目录重建服务并绑定当前安装文件。
+卸载脚本按服务名删除 `FNTunnelTun`,不依赖旧路径,因此旧源码路径安装的服务也能正常卸载。
 
 **内网检测**:客户端检测到网关入口位于当前局域网同一网段,或 `tun.routes` 与本机任一局域网网段重叠时,
 会拒绝启动隧道并提示固定文案「已经在内网，不能启动隧道服务」(可带括号详情);登录完成后的自动连接
@@ -128,7 +142,7 @@ WSS 连接也卷进隧道。
    隧道网关连接状态、上行/下行/活动流、登录状态徽标与「登录设置」入口。虚拟网卡由大号「虚拟网卡开关」
    控制:开启时自动连接隧道网关并启动虚拟网卡,关闭时自动停止虚拟网卡并断开隧道网关。若检测到已在内网,
    登录后的自动连接会被内网检测拦截并提示「已经在内网，不能启动隧道服务」。若握手收到 403(`AUTH_REQUIRED`),
-   客户端停在 `AUTH_REQUIRED`,提示核对设备令牌或重新登录;不会自动改用公共令牌,也不会自动写回 `config.json` 或覆盖 DPAPI 令牌文件。
+   客户端停在 `AUTH_REQUIRED`,提示核对设备令牌或重新登录;不会自动改用内置令牌,也不会自动写回 `config.json` 或覆盖 DPAPI 令牌文件。
 
 没有 WebView2 Runtime 时只有登录桥不可用,其余功能照常。
 
@@ -170,4 +184,4 @@ npm test
   数据报整体发送、永不拆分,超出网关信用额度时等待而非截断;空闲关联超时回收。
 
 > 登录:控制页「FN Connect 登录」页可打开飞牛登录页,登录成功后由内置 WebView2 登录桥自动发现并回填网关入口、保存登录 Cookie 与回传设备令牌。
-> 设备令牌也可由管理员在网关上配置后、通过配置或环境变量提供给客户端。
+> 设备令牌请使用首次部署后在网关网页(首次安全设置页)生成/设置的访问密钥;旧公开示例令牌已被网关拒绝。也可通过配置或环境变量提供给客户端。

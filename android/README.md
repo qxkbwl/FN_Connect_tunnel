@@ -75,14 +75,14 @@ The settings pages store their values on the device with
   input is normalized to `ws://` / `wss://`, trailing slashes are stripped,
   and a bare `ws(s)://host` gets the default `/wisp/` path appended.
 - WebSocket path (default `/wisp/`).
-- Device token (sent as `Authorization: Bearer <token>`). The default is the
-  public demo token `fn-tunnel-demo-token`, shared by the sample gateway and
-  both clients for out-of-the-box demos. Production deployments should replace
-  the token registered for this device in the gateway's `config.json`
-  (`authorization.devices[].token`), or deliver it through the in-app login
-  bridge. Each gateway and device should use its own independent token in
-  production. On a 403 the app asks you to log in again or verify the token; it
-  never silently falls back from a private token to the demo token.
+- Device token (sent as `Authorization: Bearer <token>`). There is **no default
+  token** and the retired public demo token is rejected by the gateway. After
+  installing the gateway, open its web page for the first-run security setup
+  and set/generate a private key (at least 16 characters), then enter that key
+  here (or the per-device token registered in the gateway's `config.json`
+  `authorization.devices[].token`). Each gateway/device should use its own
+  independent random token. On a 403 the app asks you to log in again or verify
+  the token; it never falls back to any built-in or public token.
 - Login page URL (default `https://5ddd.com/example-fn-id`, a placeholder —
   replace it with your own FN ID), shown in the "FN Connect 登录" page and
   opened by the login button.

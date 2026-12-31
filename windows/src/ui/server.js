@@ -226,13 +226,20 @@ function replyBodyError(req, res, err, invalidMessage = '请求内容无效') {
 function createControlServer({ listen, config, configPath = '', client, log, tun = null, failures = [], login = null, forwarders = null, getLastError = () => null, lanCheck = null, gatewayReadyTimeoutMs = 10000 }) {
   const pagePath = path.join(__dirname, '..', '..', 'public', 'index.html');
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  // Loaded configs always carry a boolean. The fallback keeps older callers
+  // and tests that pass a runtime object without a normalized config usable,
+  // while an explicit tun.enabled=false can never expose an initialized TUN.
+  const tunEnabled = config.tun && typeof config.tun.enabled === 'boolean'
+    ? config.tun.enabled
+    : Boolean(tun);
+  const activeTun = tunEnabled ? tun : null;
 
   const updateTunEntryHost = (entryUrl) => {
-    if (!tun) return;
+    if (!activeTun) return;
     try {
-      tun.entryHost = new URL(entryUrl).hostname;
+      activeTun.entryHost = new URL(entryUrl).hostname;
     } catch {
-      tun.entryHost = '';
+      activeTun.entryHost = '';
     }
   };
 
@@ -339,7 +346,8 @@ function createControlServer({ listen, config, configPath = '', client, log, tun
             target: `${f.target.host}:${f.target.port}`,
           })),
         tunRoutes: (config.tun && config.tun.routes) || [],
-        tun: tun ? localizedTunStatus(tun.status) : null,
+        tunEnabled,
+        tun: activeTun ? localizedTunStatus(activeTun.status) : null,
         login: login ? localizedLoginStatus(login.status()) : null,
         failures: allFailures,
       }));
@@ -634,14 +642,14 @@ function createControlServer({ listen, config, configPath = '', client, log, tun
         if (nextRoutes && config.tun) config.tun.routes = nextRoutes;
         const socksDisabled = Boolean(nextSocks) && !nextSocks.enabled;
         let tunState = null;
-        if (tun && tun.status.running && (wantsRoutes || socksMoved || socksDisabled)) {
+        if (activeTun && activeTun.status.running && (wantsRoutes || socksMoved || socksDisabled)) {
           try {
-            await tun.stop();
+            await activeTun.stop();
             if (socksDisabled) {
               tunState = { restarted: false, error: 'SOCKS5 已停用，虚拟网卡随之停止' };
             } else {
-              await tun.start();
-              tunState = { restarted: true, ...localizedTunStatus(tun.status) };
+              await activeTun.start();
+              tunState = { restarted: true, ...localizedTunStatus(activeTun.status) };
             }
           } catch (err) {
             const detail = classifyTunError(err);
@@ -740,9 +748,12 @@ function createControlServer({ listen, config, configPath = '', client, log, tun
           return;
         }
       } else {
-        if (!tun) {
+        if (!activeTun) {
+          const error = tunEnabled
+            ? '虚拟网卡尚未就绪，请确认 SOCKS5 正在监听后重启客户端'
+            : '虚拟网卡已禁用，请在 config.json 中将 tun.enabled 设为 true 并重启客户端';
           res.writeHead(404, { 'content-type': 'application/json', 'x-content-type-options': 'nosniff' });
-          res.end(JSON.stringify({ error: '虚拟网卡未配置，请检查 TUN 设置' }));
+          res.end(JSON.stringify({ error }));
           return;
         }
         if (url.pathname === '/api/tun/start') {
@@ -789,7 +800,7 @@ function createControlServer({ listen, config, configPath = '', client, log, tun
             return;
           }
           try {
-            await tun.start();
+            await activeTun.start();
           } catch (err) {
             try { client.disconnect(); } catch {}
             const detail = classifyTunError(err);
@@ -805,7 +816,7 @@ function createControlServer({ listen, config, configPath = '', client, log, tun
         } else if (url.pathname === '/api/tun/stop') {
           let stopError = null;
           try {
-            await tun.stop();
+            await activeTun.stop();
           } catch (err) {
             stopError = err;
           }
@@ -823,8 +834,8 @@ function createControlServer({ listen, config, configPath = '', client, log, tun
           }
         } else {
           try {
-            if (url.pathname === '/api/tun/uninstall') await tun.uninstall();
-            else await tun.stop();
+            if (url.pathname === '/api/tun/uninstall') await activeTun.uninstall();
+            else await activeTun.stop();
           } catch (err) {
             const detail = classifyTunError(err);
             res.writeHead(500, { 'content-type': 'application/json', 'x-content-type-options': 'nosniff' });
@@ -844,7 +855,7 @@ function createControlServer({ listen, config, configPath = '', client, log, tun
       });
       res.end(JSON.stringify({
         state: client.state,
-        tun: tun ? localizedTunStatus(tun.status) : null,
+        tun: activeTun ? localizedTunStatus(activeTun.status) : null,
       }));
       return;
     }

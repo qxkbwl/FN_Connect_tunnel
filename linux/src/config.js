@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const crypto = require('node:crypto');
 
 class ConfigError extends Error {
   constructor(message) {
@@ -10,6 +11,17 @@ class ConfigError extends Error {
 }
 
 const LOG_LEVELS = new Set(['debug', 'info', 'warn', 'error']);
+const MIN_TOKEN_LENGTH = 16;
+// Only the SHA-256 of the retired public demo token is kept, so the literal
+// value never ships in the gateway package or logs. Case/whitespace variants
+// are rejected as well.
+const RETIRED_DEMO_TOKEN_SHA256 = '58299516998585afcaaea5f0f4d3777230bac08f7cb6f99314f835f8c80bd1d0';
+
+function isRetiredDemoToken(token) {
+  const normalized = String(token ?? '').trim().toLowerCase();
+  if (!normalized) return false;
+  return crypto.createHash('sha256').update(normalized).digest('hex') === RETIRED_DEMO_TOKEN_SHA256;
+}
 
 function parseListen(value) {
   if (value === undefined || value === null) return { host: '0.0.0.0', port: 18081 };
@@ -66,9 +78,14 @@ function normalizeDevices(auth) {
   for (const [i, raw] of (auth.devices ?? []).entries()) {
     if (!raw || typeof raw !== 'object') throw new ConfigError(`authorization.devices[${i}] must be an object`);
     const deviceId = String(raw.device_id ?? raw.deviceId ?? '').trim();
-    const token = String(raw.token ?? '');
+    const token = String(raw.token ?? '').trim();
     if (!deviceId) throw new ConfigError(`authorization.devices[${i}].device_id is required`);
-    if (token.length < 8) throw new ConfigError(`authorization.devices[${i}].token must be at least 8 chars`);
+    if (token.length < MIN_TOKEN_LENGTH) {
+      throw new ConfigError(`authorization.devices[${i}].token must be at least ${MIN_TOKEN_LENGTH} chars`);
+    }
+    if (isRetiredDemoToken(token)) {
+      throw new ConfigError(`authorization.devices[${i}].token must not use the public demo token`);
+    }
     if (seenIds.has(deviceId)) throw new ConfigError(`duplicate device_id: ${deviceId}`);
     if (seenTokens.has(token)) throw new ConfigError('duplicate device token');
     seenIds.add(deviceId);
@@ -99,9 +116,10 @@ function loadConfig(filePath) {
 
   const required = authorization.required !== false;
   const devices = normalizeDevices(authorization);
-  if (required && devices.length === 0) {
-    throw new ConfigError('authorization.required is true but no devices are configured');
-  }
+  // Required auth with no devices is the first-run setup state: the HTTP setup
+  // page is served, /readyz reports setup_required and every tunnel upgrade is
+  // rejected until an administrator sets a private token through the page.
+  const setupRequired = required && devices.length === 0;
 
   const limits = {
     max_streams_per_device: positiveInt(
@@ -146,6 +164,7 @@ function loadConfig(filePath) {
   if (!LOG_LEVELS.has(level)) throw new ConfigError(`logging.level invalid: ${level}`);
 
   return {
+    setupRequired,
     listen: parseListen(raw.listen),
     path: normalizePath(raw.path),
     authorization: {
@@ -165,4 +184,11 @@ function loadConfig(filePath) {
   };
 }
 
-module.exports = { loadConfig, parseListen, normalizePath, ConfigError };
+module.exports = {
+  loadConfig,
+  parseListen,
+  normalizePath,
+  ConfigError,
+  MIN_TOKEN_LENGTH,
+  isRetiredDemoToken,
+};

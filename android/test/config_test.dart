@@ -72,14 +72,14 @@ void main() {
         '10.66.0.0/24, 10.88.0.0/16');
   });
 
-  test('defaults use the public demo device token and the example gateway address', () {
+  test('defaults have no device token and use the example gateway address', () {
     const config = AppConfig();
-    expect(config.deviceToken, 'fn-tunnel-demo-token');
-    expect(defaultDeviceToken, 'fn-tunnel-demo-token');
+    expect(config.deviceToken, '');
+    expect(defaultDeviceToken, '');
     expect(config.entryUrl, 'ws://192.168.1.10:18081/');
     expect(
       AppConfig.fromJson({'entryUrl': 'wss://gw.example.com'}).deviceToken,
-      'fn-tunnel-demo-token',
+      '',
     );
   });
 

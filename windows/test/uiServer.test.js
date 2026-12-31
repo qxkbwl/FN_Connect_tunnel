@@ -299,6 +299,33 @@ test('POST /api/settings saves TUN routes and restarts a running TUN', async (t)
   assert.deepEqual(raw.tun.routes, ['192.168.1.0/24']);
 });
 
+test('POST /api/settings saves TUN routes without rewriting tun.enabled or autoStart', async (t) => {
+  const { base, config, configPath } = await startServer(t);
+  fs.writeFileSync(configPath, JSON.stringify({
+    entryUrl: 'ws://127.0.0.1:1',
+    other: 'keep-me',
+    tun: {
+      enabled: false,
+      autoStart: true,
+      mode: 'direct',
+      custom: 'keep-tun-field',
+      routes: ['10.0.0.0/8'],
+    },
+  }));
+  const res = await post(base, { tunRoutes: ['192.168.1.0/24'] });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.deepEqual(body.tunRoutes, ['192.168.1.0/24']);
+  assert.deepEqual(config.tun.routes, ['192.168.1.0/24']);
+
+  const raw = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  assert.equal(raw.tun.enabled, false, 'saving routes must not silently enable TUN');
+  assert.equal(raw.tun.autoStart, true, 'saving routes must not change autoStart');
+  assert.equal(raw.tun.mode, 'direct');
+  assert.equal(raw.tun.custom, 'keep-tun-field');
+  assert.deepEqual(raw.tun.routes, ['192.168.1.0/24']);
+});
+
 test('POST /api/settings reports a TUN restart failure without losing the route', async (t) => {
   const tun = {
     status: { running: true, routes: [] },
@@ -447,9 +474,14 @@ test('control page uses a collapsible sidebar and auto-saves without save button
   assert.match(loginHtml, /id="tokenInput"/, 'device token input lives on login page');
   assert.match(loginHtml, /设备令牌/);
   assert.match(html, /打开「FN Connect 登录」→「设备令牌」/);
+  assert.match(html, /首次安全设置页/);
+  assert.doesNotMatch(html, /仓库内置的公开示例令牌|可保留仓库/, 'the public demo token must not be advertised');
   assert.match(html, /fn-tunnel-gateway/);
   assert.match(html, /自动保存/);
   assert.match(html, /id="tunToggle"/);
+  assert.match(html, /id="tunControls"/);
+  assert.match(html, /id="tunDisabledNote"/);
+  assert.match(html, /tun\.enabled=false/);
   assert.match(html, /id="notice"/);
   assert.match(html, /id="panel-status">/, 'status panel is the default view');
   assert.match(html, /id="panel-tutorial" hidden/, 'tutorial starts hidden');
@@ -527,6 +559,43 @@ test('GET /api/status exposes the configured SOCKS5 listen even when disabled', 
   const body = await res.json();
   assert.equal(body.socks5, null);
   assert.equal(body.socks5Listen, '127.0.0.1:1080');
+});
+
+test('explicit tun.enabled=false hides runtime status and rejects TUN actions', async (t) => {
+  const steps = [];
+  const tun = {
+    status: { running: false, pid: null, name: 'FNTunnel', routes: [], lastError: null },
+    async start() { steps.push('start'); this.status.running = true; },
+    async stop() { steps.push('stop'); this.status.running = false; },
+  };
+  const { base } = await startServer(t, {
+    tun,
+    config: { tun: { enabled: false, autoStart: true, routes: ['10.0.0.0/8'] } },
+  });
+  const status = await (await fetch(`${base}/api/status`)).json();
+  assert.equal(status.tunEnabled, false);
+  assert.equal(status.tun, null, 'a disabled TUN must never be exposed as startable');
+  assert.equal(status.state, 'DISCONNECTED');
+
+  for (const apiPath of ['/api/tun/start', '/api/tun/stop', '/api/tun/uninstall']) {
+    const res = await postJson(base, apiPath);
+    assert.equal(res.status, 404, apiPath);
+    const body = await res.json();
+    assert.match(body.error, /虚拟网卡已禁用/);
+  }
+  assert.deepEqual(steps, []);
+
+  const enabledOnly = await startServer(t, {
+    config: { tun: { enabled: true, routes: ['10.0.0.0/8'] } },
+  });
+  const enabledStatus = await (await fetch(`${enabledOnly.base}/api/status`)).json();
+  assert.equal(enabledStatus.tunEnabled, true);
+  assert.equal(enabledStatus.tun, null,
+    'enabled but not initialized (for example SOCKS5 unavailable) stays null');
+  const notReady = await postJson(enabledOnly.base, '/api/tun/start');
+  assert.equal(notReady.status, 404);
+  assert.match((await notReady.json()).error, /尚未就绪/);
+  assert.equal(enabledOnly.client.connects, 0);
 });
 
 function postJson(base, apiPath, body = {}) {
@@ -1119,4 +1188,105 @@ test('control page has realtime rate fields in both status cards and LAN block h
   }
   assert.match(html, /fmtRate/);
   assert.match(html, /立即|lanBlocked/);
+});
+
+test('control page hides a disabled TUN and shows a gateway-pending state after autoStart', async () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  const script = html.slice(html.indexOf('<script>') + '<script>'.length, html.indexOf('</script>'));
+
+  async function run(statusPatch) {
+    const makeElement = () => ({
+      textContent: '', className: '', value: '', checked: false, disabled: false, hidden: false,
+      title: '', style: {}, dataset: {}, attributes: new Map(),
+      classList: { contains: () => false, toggle() {}, add() {}, remove() {} },
+      addEventListener() {}, removeEventListener() {},
+      setAttribute(key, value) { this.attributes.set(key, String(value)); },
+      getAttribute(key) { return this.attributes.has(key) ? this.attributes.get(key) : null; },
+      removeAttribute(key) { this.attributes.delete(key); },
+      append() {}, appendChild() {}, replaceChildren() {}, remove() {},
+      querySelector() { return null; }, querySelectorAll() { return []; },
+      focus() {}, showModal() {}, close() {},
+    });
+    const elements = new Map();
+    const document = {
+      activeElement: null,
+      getElementById(id) {
+        if (!elements.has(id)) elements.set(id, makeElement());
+        return elements.get(id);
+      },
+      querySelectorAll() { return []; },
+      createElement() { return makeElement(); },
+    };
+    const status = {
+      state: 'DISCONNECTED',
+      lastError: null,
+      streams: 0,
+      stats: { txBytes: 0, rxBytes: 0 },
+      entryUrl: 'ws://127.0.0.1:1',
+      path: '/wisp/',
+      deviceToken: '',
+      socks5: null,
+      socks5Listen: '127.0.0.1:1080',
+      portForwards: [],
+      tunRoutes: [],
+      tunEnabled: true,
+      tun: null,
+      failures: [],
+      login: null,
+      ...statusPatch,
+    };
+    const requests = [];
+    const fetchStub = (url) => {
+      requests.push(url);
+      return Promise.resolve({ ok: true, json: async () => status });
+    };
+    new Function('document', 'window', 'fetch', 'setInterval', script)(
+      document,
+      { confirm: () => false },
+      fetchStub,
+      () => 1,
+    );
+    for (let i = 0; i < 4; i++) await new Promise((resolve) => setImmediate(resolve));
+    return { elements, requests };
+  }
+
+  const disabled = await run({ tunEnabled: false, tun: null });
+  assert.equal(disabled.elements.get('tunControls').hidden, true, 'no startable TUN controls when disabled');
+  assert.equal(disabled.elements.get('tunToggle').disabled, true);
+  assert.equal(disabled.elements.get('tunUninstall').hidden, true);
+  assert.match(disabled.elements.get('tunToggle').className, /disabled/);
+  assert.equal(disabled.elements.get('tunToggleState').textContent, '已禁用');
+  assert.match(disabled.elements.get('tunDisabledNote').textContent, /tun\.enabled=false/);
+  assert.equal(disabled.elements.get('tunDisabledNote').hidden, false);
+  assert.equal(disabled.elements.get('tunToggle').getAttribute('aria-pressed'), 'false');
+  assert.deepEqual(disabled.requests, ['/api/status']);
+
+  const notReady = await run({ tunEnabled: true, tun: null });
+  assert.equal(notReady.elements.get('tunControls').hidden, false);
+  assert.equal(notReady.elements.get('tunToggle').disabled, true);
+  assert.equal(notReady.elements.get('tunToggleState').textContent, '未就绪');
+  assert.match(notReady.elements.get('tunToggleHint').textContent, /SOCKS5/);
+
+  const runningTun = { running: true, pid: 42, name: 'FNTunnel', routes: ['198.18.0.0/24'], lastError: null };
+  const pending = await run({ state: 'DISCONNECTED', tunEnabled: true, tun: runningTun });
+  assert.equal(pending.elements.get('tunToggleState').textContent, '待连接');
+  assert.match(pending.elements.get('tunToggleHint').textContent, /网关未连接/);
+  assert.match(pending.elements.get('tunToggle').className, /pending/);
+  assert.equal(pending.elements.get('tunToggle').getAttribute('aria-pressed'), 'false');
+  assert.equal(pending.elements.get('tunToggle').disabled, false);
+  assert.match(pending.elements.get('tunState').textContent, /网关未连接/);
+
+  const connected = await run({ state: 'READY', tunEnabled: true, tun: runningTun });
+  assert.equal(connected.elements.get('tunToggleState').textContent, '开');
+  assert.match(connected.elements.get('tunToggle').className, /on/);
+  assert.equal(connected.elements.get('tunToggle').getAttribute('aria-pressed'), 'true');
+
+  const gatewayOnly = await run({
+    state: 'READY',
+    tunEnabled: true,
+    tun: { running: false, pid: null, name: 'FNTunnel', routes: [], lastError: null },
+  });
+  assert.equal(gatewayOnly.elements.get('tunToggleState').textContent, '关');
+  assert.match(gatewayOnly.elements.get('tunToggleHint').textContent, /网关已连接/);
+  assert.equal(gatewayOnly.elements.get('tunToggle').getAttribute('aria-pressed'), 'false');
 });

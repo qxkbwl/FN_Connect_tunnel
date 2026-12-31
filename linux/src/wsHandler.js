@@ -884,7 +884,6 @@ class Session {
 
 function createWispHandler({ config, logger, acl }) {
   const limits = config.policy.limits;
-  const devices = config.authorization.devices;
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: limits.max_frame_bytes,
@@ -929,7 +928,9 @@ function createWispHandler({ config, logger, acl }) {
     let device;
     if (config.authorization.required) {
       const token = extractToken(req, url);
-      device = authenticateToken(token, devices);
+      // Read devices at upgrade time: the first-run setup page can install a
+      // private token in the live config without restarting the server.
+      device = authenticateToken(token, config.authorization.devices);
       if (!device) {
         logger.warn('ws.reject', {
           reason: token ? 'AUTH_DENIED' : 'AUTH_REQUIRED',

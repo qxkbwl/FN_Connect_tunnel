@@ -4,16 +4,10 @@
   "authorization": {
     "required": true,
     "deny_by_default": true,
-    "devices": [
-      { "device_id": "dev-demo-01", "token": "fn-tunnel-demo-token" }
-    ]
+    "devices": []
   },
   "policy": {
-    "allowed_targets": [
-      { "cidr": "10.0.0.0/8", "tcp_ports": "all", "udp_ports": "all" },
-      { "cidr": "172.16.0.0/12", "tcp_ports": "all", "udp_ports": "all" },
-      { "cidr": "192.168.0.0/16", "tcp_ports": "all", "udp_ports": "all" }
-    ],
+    "allowed_targets": [],
     "allow_unsafe_targets": false,
     "allowed_origins": [],
     "require_origin": false,

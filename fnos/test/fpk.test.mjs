@@ -179,6 +179,10 @@ test('manifest describes an installable fnOS app for the existing gateway', () =
   assert.match(manifest.desc, /Windows 客户端 Release 下载页/);
   assert.match(manifest.desc, /Android App Release 下载页/);
   assert.equal((manifest.desc.match(/https:\/\/github\.com\/qxkbwl\/FN_Connect_tunnel\/releases\/tag\/v1\.1\.0/g) || []).length, 2);
+  assert.match(manifest.desc, /首次安全设置/);
+  assert.match(manifest.desc, /默认拒绝全部内网目标/);
+  assert.match(manifest.desc, /勿将 18081 直接暴露到公网/);
+  assert.equal(manifest.desc.includes('fn-nogipq'), false, 'description must not contain the retired public demo token');
 });
 
 test('desktop entry uses the declared port and admin-only visibility', () => {
@@ -313,6 +317,9 @@ test('staging copies the untouched gateway runtime and only the public config te
     'src/logger.js',
     'src/udpAssociation.js',
     'web/index.html',
+    'web/index.js',
+    'web/setup.html',
+    'web/setup.js',
     'package.json',
     'package-lock.json',
   ]) {
@@ -336,6 +343,14 @@ test('staging copies the untouched gateway runtime and only the public config te
   assert.equal(stagedExample.listen, '0.0.0.0:18081');
   assert.equal(stagedExample.path, '/wisp/');
   assert.equal(stagedExample.authorization.required, true);
+  assert.equal(stagedExample.authorization.deny_by_default, true);
+  assert.deepEqual(stagedExample.authorization.devices, [], 'no default device token may ship');
+  assert.deepEqual(stagedExample.policy.allowed_targets, [], 'no default broad ACL may ship');
+  assert.equal(stagedExample.policy.allow_unsafe_targets, false);
+  const stagedExampleText = readFileSync(join(gatewayDir, 'defaults', 'config.example.json'), 'utf8');
+  assert.equal(stagedExampleText.includes('fn-nogipq'), false, 'retired public demo token must not ship');
+  const stagedConfigSource = readFileSync(join(gatewayDir, 'src', 'config.js'), 'utf8');
+  assert.equal(stagedConfigSource.includes('fn-nogipq'), false, 'gateway source must not embed the public demo token literal');
 
   // Private runtime config must never be staged, packaged or baked in. The
   // empty config/ directory is required as the Docker mount point for
@@ -427,11 +442,40 @@ test('staged gateway runtime serves health, ready and landing endpoints', async 
       await new Promise((resolveWait) => setTimeout(resolveWait, 250));
     }
     assert.ok(healthy, `gateway did not become healthy on port ${port}; stderr: ${stderr}`);
+    // Fresh installs ship with no device token and no allowed targets: the
+    // gateway must expose the first-run setup page and not report ready yet.
     const ready = await fetch(`http://127.0.0.1:${port}/readyz`);
-    assert.deepEqual(await ready.json(), { status: 'ready' });
+    assert.equal(ready.status, 503);
+    assert.deepEqual(await ready.json(), { status: 'setup_required' });
     const landing = await fetch(`http://127.0.0.1:${port}/`);
     assert.equal(landing.status, 200);
-    assert.match(await landing.text(), /FN Tunnel Gateway/);
+    const setupHtml = await landing.text();
+    assert.match(setupHtml, /首次安全设置/);
+    assert.match(setupHtml, /默认不允许访问任何内网目标/);
+    const setupResponse = await fetch(`http://127.0.0.1:${port}/api/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        token: 'fnos-test-private-token-2026-0001',
+        targets: '192.168.50.0/24',
+        tcpPorts: '443',
+        udpPorts: '',
+      }),
+    });
+    assert.equal(setupResponse.status, 200);
+    const setupBody = await setupResponse.json();
+    assert.equal(setupBody.ok, true);
+    assert.equal(setupBody.token, 'fnos-test-private-token-2026-0001');
+    const readyAfter = await fetch(`http://127.0.0.1:${port}/readyz`);
+    assert.deepEqual(await readyAfter.json(), { status: 'ready' });
+    const locked = await (await fetch(`http://127.0.0.1:${port}/`)).text();
+    assert.match(locked, /Initial security setup is complete and locked/);
+    const saved = JSON.parse(readFileSync(configPath, 'utf8'));
+    assert.equal(saved.authorization.devices[0].token, 'fnos-test-private-token-2026-0001');
+    assert.deepEqual(saved.policy.allowed_targets, [
+      { cidr: '192.168.50.0/24', tcp_ports: [443], udp_ports: [] },
+    ]);
+    assert.equal(saved.setup.completed, true);
   } finally {
     if (child) await stopChild(child);
     rmSync(temp, { recursive: true, force: true });

@@ -40,6 +40,54 @@ function loginDefaults(config) {
   };
 }
 
+// App launch only starts TUN when the user explicitly opted in, the feature is
+// enabled, SOCKS5 is ready (the caller checks tun is non-null) and the same LAN
+// guard as the UI permits it. It never connects the gateway: auto-connect stays
+// a consequence of the UI switch or a completed login. The service-specific
+// safety checks (installed service / admin rights) live in TunHostService and
+// TunService autoStart so neither path can raise a UAC prompt.
+async function autoStartTunIfSafe({
+  tun,
+  config,
+  log,
+  lanCheck = gatewayLanMessageForConfig,
+} = {}) {
+  if (!tun || typeof tun.autoStart !== 'function') {
+    return { attempted: false, started: false, reason: 'unavailable' };
+  }
+  if (!config || !config.tun || config.tun.enabled !== true) {
+    return { attempted: false, started: false, reason: 'disabled' };
+  }
+  if (config.tun.autoStart !== true) {
+    return { attempted: false, started: false, reason: 'not_enabled' };
+  }
+
+  let lanMessage;
+  try {
+    lanMessage = await lanCheck(config);
+  } catch (err) {
+    log?.warn('tun.autostart_skipped', { reason: 'lan_check_failed', error: err.message });
+    return { attempted: false, started: false, reason: 'lan_check_failed' };
+  }
+  if (lanMessage) {
+    log?.warn('tun.autostart_skipped', { reason: 'lan_guard', message: lanMessage });
+    return { attempted: false, started: false, reason: 'lan_guard', message: lanMessage };
+  }
+
+  try {
+    const status = await tun.autoStart();
+    const started = Boolean(status && status.running);
+    log?.info('tun.autostart_result', {
+      started,
+      lastError: (status && status.lastError) || null,
+    });
+    return { attempted: true, started, status };
+  } catch (err) {
+    log?.warn('tun.autostart_failed', { error: err.message });
+    return { attempted: true, started: false, error: err.message };
+  }
+}
+
 async function main() {
   const configPath = configPathFromArgs(process.argv);
   const config = loadConfig(configPath);
@@ -53,7 +101,7 @@ async function main() {
     tun: {
       enabled: config.tun.enabled,
       mode: config.tun.mode || 'host',
-      autoStart: config.tun.autoStart !== false,
+      autoStart: config.tun.autoStart === true,
       name: config.tun.name,
       ipv4: config.tun.ipv4,
       routes: config.tun.routes || [],
@@ -134,7 +182,9 @@ async function main() {
   for (const f of initialForwards.failures) fail(f.component, new Error(f.error));
 
   let tun = null;
-  if (!forwarders.running) {
+  if (!config.tun.enabled) {
+    log.info('tun.disabled', { reason: 'config.tun.enabled is false' });
+  } else if (!forwarders.running) {
     log.warn('tun.unavailable', { reason: 'socks5 must be listening for TUN' });
   } else {
     let entryHost = '';
@@ -197,6 +247,18 @@ async function main() {
 
   cleanup.push(() => login.close());
 
+  // The control page is already listening and the cleanup chain is in place.
+  // Awaiting this task during shutdown ensures a slow host probe cannot start
+  // TUN after stop() has run.
+  if (tun && control && forwarders.running) {
+    const autoStartTask = autoStartTunIfSafe({ tun, config, log });
+    cleanup.push(() => autoStartTask);
+  } else if (tun) {
+    log.info('tun.autostart_skipped', {
+      reason: control ? 'socks5_not_running' : 'control_ui_unavailable',
+    });
+  }
+
   const shutdown = async (signal) => {
     log.info('app.shutdown', { signal });
     client.disconnect();
@@ -209,7 +271,16 @@ async function main() {
   process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
 
-main().catch((err) => {
-  process.stderr.write(`fatal: ${err.stack || err.message}\n`);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    process.stderr.write(`fatal: ${err.stack || err.message}\n`);
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  autoStartTunIfSafe,
+  gatewayLanMessageForConfig,
+  loginDefaults,
+  main,
+};

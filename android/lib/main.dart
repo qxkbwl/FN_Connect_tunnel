@@ -1168,8 +1168,9 @@ class _HomePageState extends State<HomePage> {
         '第二步：填写登录页与设备令牌',
         '打开「FN Connect 登录」→「登录设置」，填写飞牛默认登录地址'
             '（也就是 FN 设置的地址），例如 https://5ddd.com/<FN ID>。'
-            '打开「FN Connect 登录」→「设备令牌」填写设备令牌：仓库三端默认使用公开示例令牌 fn-tunnel-demo-token；'
-            '若网关已改用私有令牌，请填入网关 config.json 中 authorization.devices[] 为该设备登记的令牌并同步两端。'
+            '打开「FN Connect 登录」→「设备令牌」填写访问密钥：首次部署后请在网关网页（首次安全设置页）设置或生成独立密钥，'
+            '并把该密钥填入这里；旧的公开示例令牌已被网关拒绝，没有任何默认令牌。'
+            '若后续在网关 config.json 中为该设备登记了独立 token，请同步填写。'
             '所有修改都会自动保存，无需再点保存按钮。',
       ],
       [
@@ -1462,7 +1463,7 @@ class _HomePageState extends State<HomePage> {
         ),
         const SizedBox(height: 8),
         Text(
-          '修改后自动保存并生效；设备令牌与网关配置 authorization.devices[].token 保持一致。',
+          '修改后自动保存并生效；请填写首次安全设置页显示/设置的独立访问密钥（至少 16 位，无默认值；旧公开示例令牌已被网关拒绝），与网关配置 authorization.devices[].token 保持一致。',
           style: theme.textTheme.bodySmall,
         ),
       ],
