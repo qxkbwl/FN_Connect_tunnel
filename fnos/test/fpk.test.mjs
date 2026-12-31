@@ -226,6 +226,14 @@ test('compose keeps the original container identity, port and hardening', () => 
   assert.match(composeText, /command:\s*\["sh",\s*"\/app\/fnos-entrypoint\.sh"\]/);
   assert.match(composeText, /healthcheck:/);
   assert.match(composeText, /http:\/\/127\.0\.0\.1:18081\/healthz/);
+  // Network reuse (app-store review): attach to the system trim-default
+  // network as an external network; never create a custom bridge or subnet.
+  assert.match(composeText, /^    networks:\n      - trim-default$/m);
+  assert.match(composeText, /^networks:\n  trim-default:\n    external: true\n    name: trim-default\n?$/m);
+  assert.doesNotMatch(composeText, /^\s*driver:\s*/m, 'must not declare a custom network driver');
+  assert.doesNotMatch(composeText, /^\s*ipam:\s*$/m, 'must not declare custom IPAM/subnets');
+  assert.doesNotMatch(composeText, /^\s*subnet:\s*/m, 'must not declare custom subnets');
+  assert.equal((composeText.match(/^networks:/gm) || []).length, 1, 'one top-level external network only');
   // Hardening and least privilege: no host sockets, host networking or caps.
   assert.doesNotMatch(composeText, /docker\.sock/);
   assert.doesNotMatch(composeText, /privileged:\s*true/);
@@ -567,7 +575,7 @@ test('fnpack builds an .fpk that contains the gateway, UI and lifecycle scripts'
 
   const packedManifest = run('tar', ['-xOf', artifact, 'manifest']).stdout;
   assert.match(packedManifest, new RegExp(`^appname\\s*=\\s*${manifest.appname}$`, 'm'));
-  assert.match(packedManifest, /^version\s*=\s*1\.0\.0$/m);
+  assert.match(packedManifest, new RegExp(`^version\\s*=\\s*${manifest.version.replace(/\./g, '\\.')}$`, 'm'));
   assert.match(packedManifest, /^service_port\s*=\s*18081$/m);
   assert.match(packedManifest, /^platform\s*=\s*all$/m);
 

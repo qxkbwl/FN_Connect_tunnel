@@ -1,5 +1,5 @@
 appname=fn-tunnel-gateway
-version=1.0.0
+version=1.0.1
 display_name=FN Tunnel 网关
 desc=飞牛 FN Connect 隧道网关：为 Windows / Android 客户端提供 HTTPS/WSS 隧道入口，按设备令牌鉴权并校验内网访问白名单。
 source=thirdparty
@@ -13,4 +13,4 @@ service_port=18081
 checkport=true
 ctl_stop=true
 disable_authorization_path=true
-changelog=首个飞牛应用版本：在飞牛应用中心安装并托管 fn-tunnel-gateway 网关容器。
+changelog=1.0.1：改为复用飞牛系统默认网络 trim-default（external），不再新建自定义 Docker bridge 或额外占用网段；其余同 1.0.0。

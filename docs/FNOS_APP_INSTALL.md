@@ -17,12 +17,13 @@
 | --- | --- |
 | 应用名（`appname`） | `fn-tunnel-gateway` |
 | 应用中心显示名称 | FN Tunnel 网关 |
-| 应用版本 | `1.0.0` |
+| 应用版本 | `1.0.1` |
 | 容器名 | `fn-tunnel-gateway`（与 `linux/compose.yaml` 一致） |
 | 容器镜像 | 官方多架构镜像 `node:20-alpine`（无需自建/私有镜像仓库） |
 | 宿主访问端口 | `18081` |
 | 支持架构 | `all`（x86_64 与 arm64，取决于 `node:20-alpine` 多架构镜像） |
 | 运行用户 | `run-as=package` 专用应用用户；容器以 `${TRIM_UID}:${TRIM_GID}` 运行 |
+| 容器网络 | 仅复用飞牛系统默认网络 **`trim-default`**（`external: true`）；不新建自定义 Docker bridge、不占用额外网段 |
 | 配置位置 | 应用共享目录 `fn-tunnel-gateway/config/config.json` |
 | 桌面入口 | 仅管理员可见，打开 `http://<NAS>:18081/` 网关首页 |
 
@@ -31,6 +32,7 @@
 - 网关源码在**构建 `.fpk` 时**从 `linux/` 同步进包，`linux/` 源文件不做任何修改；
 - 容器名保持 `fn-tunnel-gateway`，Windows / Android 客户端登录后仍会自动打开飞牛 Docker，
   识别该容器并读取「快捷访问」18081 入口（`wss://<容器ID>-0.<FN ID>.5ddd.com`）；
+- Compose 以 `external: true` 复用系统默认网络 `trim-default`，不创建项目专属 bridge、不占用额外网段（满足应用商店审核要求）；
 - 设备令牌鉴权、内网 ACL、流复用、UDP 转发等协议与 `linux/` 完全相同。
 
 应用包结构、构建脚本与测试见 [`fnos/README.md`](../fnos/README.md)。
@@ -45,14 +47,14 @@
       `node:20-alpine` 镜像（网络受限时先在飞牛 Docker 设置镜像加速/代理，见[排障](#8-排障)）；
 - [ ] NAS 的 **18081** 端口未被占用；若之前用 `linux/` 部署过原网关，请先在飞牛 Docker 中
       停止并删除 `fn-tunnel-gateway` 容器（或 `docker compose down`），否则会端口/容器名冲突；
-- [ ] 构建 `.fpk` 的开发电脑有 Node.js ≥ 20 与官方 `fnpack` 1.3.4+（若直接从 [Releases v1.2.0](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.2.0) 下载 `FNConnectTunnel-fnOS-1.0.0.fpk` 可跳过）；
+- [ ] 构建 `.fpk` 的开发电脑有 Node.js ≥ 20 与官方 `fnpack` 1.3.4+（若直接从 [Releases v1.2.1](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.2.1) 下载 `FNConnectTunnel-fnOS-1.0.1.fpk` 可跳过）；
 - [ ] 本地安装第三方 `.fpk` 时，飞牛可能提示来源/安全确认；Release 资产已使用开发者证书签名，
       自行用 `--nosign` 构建的调试包缺少签名，确认包来源可信后再继续。正式分发/上架必须使用开发者证书签名并提交审核。
 
 ## 3. 构建 `.fpk`
 
-> **免构建直接安装**：从 [GitHub Releases v1.2.0](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.2.0)
-> 下载 `FNConnectTunnel-fnOS-1.0.0.fpk`（已使用开发者证书签名的安装包，RSA-SHA256；SHA-256 见 Release 说明），
+> **免构建直接安装**：从 [GitHub Releases v1.2.1](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.2.1)
+> 下载 `FNConnectTunnel-fnOS-1.0.1.fpk`（已使用开发者证书签名的安装包，RSA-SHA256；SHA-256 见 Release 说明），
 > 然后直接从第 4 节开始安装。需要自行修改或正式签名时再按下文构建。
 
 `.fpk` 是扩展名为 `.fpk` 的 tar 包，由官方 `fnpack` 校验并生成。
@@ -76,7 +78,7 @@ FNPACK_BIN=/path/to/fnpack node scripts/build-fpk.mjs
 1. 把 `linux/` 运行时（`src/`、`web/`、`package.json`、`package-lock.json`、公开配置模板）
    与 `ws` 依赖同步到 `fnos/app/gateway/`（生成目录，已 gitignore）；
 2. 调用 `fnpack build --nosign` 校验并打包；
-3. 把产物移动到 `fnos/dist/fn-tunnel-gateway-1.0.0.fpk`。
+3. 把产物移动到 `fnos/dist/fn-tunnel-gateway-1.0.1.fpk`。
 
 已有 fnOS 开发者证书并已执行 `fnpack cert import` 时，可用
 `node scripts/build-fpk.mjs --sign` 生成签名包（Release 成品即由此方式构建，包内含
@@ -100,9 +102,9 @@ npm test
 
 对应官方[测试应用 · 通过应用中心安装](https://developer.fnnas.com/docs/quick-started/test-application/)：
 
-1. 把 `fnos/dist/fn-tunnel-gateway-1.0.0.fpk` 放到本机可上传的位置（或先复制到 NAS 的某个共享文件夹）。
+1. 把 `fnos/dist/fn-tunnel-gateway-1.0.1.fpk` 放到本机可上传的位置（或先复制到 NAS 的某个共享文件夹）。
 2. 浏览器打开飞牛 fnOS，进入 **应用中心 → 手动安装**。
-3. 选择 `fn-tunnel-gateway-1.0.0.fpk`，等待解析。
+3. 选择 `fn-tunnel-gateway-1.0.1.fpk`，等待解析。
 4. 若出现「未经验证应用安全提示」，核对包来源为可信的自建包后按界面提示继续；
    如提示「安装文件校验失败」或「无法校验安装文件」，参见下方排障。
 5. 安装完成后，在应用中心「我的应用」或桌面图标中找到 **FN Tunnel 网关**。
@@ -115,10 +117,10 @@ npm test
 
 ```bash
 # 在本机把 .fpk 传到 NAS（可用你习惯的 SCP/SFTP/文件管理方式）
-scp fnos/dist/fn-tunnel-gateway-1.0.0.fpk <NAS_USER>@<NAS_IP>:/tmp/
+scp fnos/dist/fn-tunnel-gateway-1.0.1.fpk <NAS_USER>@<NAS_IP>:/tmp/
 
 # SSH 登录 NAS 后执行（需要 root 或具备应用中心 RPC 权限的账号；必要时加 sudo）
-appcenter-cli install-fpk /tmp/fn-tunnel-gateway-1.0.0.fpk
+appcenter-cli install-fpk /tmp/fn-tunnel-gateway-1.0.1.fpk
 appcenter-cli list
 appcenter-cli start fn-tunnel-gateway
 ```
@@ -127,11 +129,12 @@ appcenter-cli start fn-tunnel-gateway
 > - `appcenter-cli` 需要访问应用中心 RPC（`/run/trim_app_cgi/rpcbroker`，仅 `root` 或 `OfficialAppUsers` 组可读写）。
 >   普通管理员 SSH 用户直接运行可能报 `ApplyPermission ... dial unix /run/trim_app_cgi/rpcbroker: connect: permission denied`，
 >   请改用 `sudo appcenter-cli ...` 或以 root 执行（本仓库真机测试即以 root 级权限调用应用中心后端）。
-> - 本地安装 `.fpk`（`--nosign` 或已签名包通过本地文件安装）时，CLI 实测仍会输出
->   `[Info]Accepting package signature risk for local application [fn-tunnel-gateway].` 后继续；
->   这是本机来源确认提示，确认来源可信后继续；未签名 `--nosign` 调试包不可用于正式上架。
+> - 本地安装 `.fpk`（包括签名包）时，CLI 可能输出
+>   `[Info]Accepting package signature risk for local application [fn-tunnel-gateway].` 提示后继续
+>   （旧版本本地安装时实测出现过；以实际输出为准）；这是本机来源确认提示，确认来源可信后继续；
+>   未签名 `--nosign` 调试包不可用于正式上架。
 > - `install-fpk` 传入的 `.fpk` 路径必须对**宿主机应用中心服务**可见；直接在本机 SSH 上使用 `/tmp/...` 或共享文件夹路径即可。
-> - 安装成功后 `appcenter-cli list` 显示 `FN Tunnel 网关 1.0.0`，`status fn-tunnel-gateway` 返回 `running`。
+> - 安装成功后 `appcenter-cli list` 显示 `FN Tunnel 网关 1.0.1`，`status fn-tunnel-gateway` 返回 `running`。
 
 如应用安装不成功，先确认 `fnpack` 版本与包完整性，再查看 `appcenter-cli` 输出；
 也可在应用中心查看安装错误提示。
@@ -150,6 +153,7 @@ appcenter-cli start fn-tunnel-gateway
 | 配置目录软链 | `/var/apps/fn-tunnel-gateway/shares/config` → `<存储卷>/@appshare/fn-tunnel-gateway/config` |
 | 网关运行日志 | `docker logs fn-tunnel-gateway`；生命周期/启动输出另见 `/var/log/apps/fn-tunnel-gateway.log` |
 | 容器名 | `fn-tunnel-gateway` |
+| 容器网络 | 仅接入系统默认网络 **`trim-default`**（`external: true`）；不创建项目专属 bridge、不新增网段 |
 | 应用中心管理的 Compose 项目 | `config/resource` → `docker-project`（`app/docker/docker-compose.yaml`） |
 
 > 路径以 fnOS 实际行为为准；找不到配置时用下一节的 `docker inspect` 命令直接查挂载来源。
@@ -290,7 +294,9 @@ tail -n 50 /var/log/apps/fn-tunnel-gateway.log   # 应用启动/生命周期输�
 | 安装时提示「未经验证应用安全提示」 | 本地 `--nosign` 包缺少可信签名 | 核实包来自本项目后按界面提示继续；正式分发需用开发者证书签名 |
 | 安装时提示「安装文件校验失败」/「无法校验安装文件」 | 签名证书无效/已注销/归属不符，或设备联网校验失败 | 本地调试确认使用自建包并按提示处理；正式包按[应用签名](https://developer.fnnas.com/docs/quick-started/app-signing/)重新签名；恢复网络后重试 |
 | 应用启动失败，提示端口被占用 | `18081` 已被原 `fn-tunnel-gateway` 容器或其他进程占用（`checkport=true` 会拦截） | `docker ps` 检查旧容器并停止/删除；`ss -ltnp \| grep 18081` 查占用进程；确认只保留一种部署 |
-| 启动报 `read-only file system` / `make mountpoint "/app/config"` | 应用包缺少 `gateway/config` 空目录挂载点（只读 `/app` 下 Docker 无法自建） | 本项目 1.0.0 已修复并加入测试断言；请用最新构建的 `.fpk` 重新安装；确认 `app/gateway/config/` 为空目录且随包 |
+| 启动报 `read-only file system` / `make mountpoint "/app/config"` | 应用包缺少 `gateway/config` 空目录挂载点（只读 `/app` 下 Docker 无法自建） | 本项目 1.0.0 起已修复并加入测试断言（1.0.1 保留）；请用最新构建的 `.fpk` 重新安装；确认 `app/gateway/config/` 为空目录且随包 |
+| 启动报 `network trim-default not found` / `external network ... not found` | 系统默认网络 `trim-default` 缺失或被改名（正常 fnOS Docker 环境应自带） | 用 `docker network ls` 确认存在 `trim-default`；不要把 Compose 改成自定义网络；必要时重启飞牛 Docker/修复系统网络后重试 |
+| 应用创建了项目专属 bridge / 被审核指出额外占用网段 | 旧版（1.0.0）Compose 未指定 external 网络时 Compose 自动创建 `<project>_default` bridge | 1.0.1 已改为 `networks: trim-default: external: true` 且不声明自定义 bridge；请使用 1.0.1+；用 `docker network ls` 与 `docker inspect fn-tunnel-gateway --format '{{json .NetworkSettings.Networks}}'` 核对只有 `trim-default` |
 | 应用一直显示未运行 / 容器反复重启 | 镜像拉取失败、配置 JSON 损坏、共享目录不可读等 | `docker ps -a --filter name=fn-tunnel-gateway`、`docker logs --tail 100 fn-tunnel-gateway`、`docker inspect fn-tunnel-gateway`；日志另见 `/var/log/apps/fn-tunnel-gateway.log` |
 | 日志提示 `node:20-alpine` 拉取失败或超时 | NAS 访问 Docker Hub 受限 | 在飞牛 Docker 设置镜像加速/代理后重试启动；确认镜像支持 x86_64/arm64；本应用不依赖自定义私有镜像 |
 | 日志提示 `config.json is not valid JSON` | 编辑配置时 JSON 语法有误 | 修正 `config.json`（可用本地 JSON 校验工具）后重启应用；入口脚本会拒绝启动并给出该提示 |
@@ -309,22 +315,27 @@ tail -n 50 /var/log/apps/fn-tunnel-gateway.log   # 应用启动/生命周期输�
 
 **已在仓库构建环境实测通过：**
 
-- 官方 `fnpack 1.3.4` 对 `fnos/` 校验并 `build --nosign` 成功（产物约 106 KB）；使用真实开发者证书
-  `build --sign` 成功（109,311 字节、SHA-256 见 Release 说明），包内 `META-INF/signature.json`
+- 官方 `fnpack 1.3.4` 对 `fnos/` 校验并 `build --nosign` 成功（产物约 106 KB）；1.0.1 使用真实开发者证书
+  `build --sign` 成功（109,582 字节、SHA-256 见 Release v1.2.1 说明），包内 `META-INF/signature.json`
   为 RSA-SHA256、`checksums.json` 与 `developer.crt` 齐全，内嵌证书与导入证书 SHA-256 一致；
 - `cd fnos && npm test`：14/14 通过，包括暂存网关真实启动并返回
   `/healthz`、`/readyz`、`/`，入口脚本配置生成与损坏 JSON 拒绝，`install_callback`
   首次生成且不覆盖配置，以及对最终 `.fpk` 解包检查（无私有配置、无 `.DS_Store`、必需文件齐全）；
+  Compose 测试新增断言：服务只加入 external 的 `trim-default`，无 `driver`/`ipam`/`subnet` 自定义网络声明；
 - `cd linux && npm test`：47/47 通过；`linux/` 未做任何修改（`git diff` 为空）；
 - 打包用例中 `app/gateway/src` 等与 `linux/` 逐字节一致，图标满足 64×64/256×256 且 < 1 MB。
 
 **已在真实飞牛 fnOS 1.2.1202（x86_64）上实测通过：**
 
-- 以 `appcenter-cli install-fpk` 安装 `.fpk` 成功（未签名与签名包均实测）：应用列表显示 `FN Tunnel 网关 / 1.0.0`，
-  安装后自动启动，状态为 `running`；本地安装时 CLI 输出
-  `[Info]Accepting package signature risk for local application [fn-tunnel-gateway].` 后继续；
-- 使用开发者证书签名的 `.fpk` 在真机卸载未签名实例后重新安装成功：应用 `running`、容器 `Up (healthy)`，
-  应用共享配置内容哈希与安装前备份一致；
+- 以 `appcenter-cli install-fpk` 安装 `.fpk` 成功（1.0.0 与 1.0.1 签名包、本地调试包均实测）：
+  应用列表显示 `FN Tunnel 网关 / 1.0.1`，安装后自动启动，状态为 `running`；
+- 1.0.1 签名包在真机先卸载 1.0.0 实例后重新安装成功：应用 `running`、容器 `Up (healthy)`，
+  应用共享配置内容哈希与安装前备份一致；安装时未依赖本地调试包；
+- **网络复用（审核意见修复）**：卸载 1.0.0 后旧的自定义网络随卸载自动清理；安装 1.0.1 前后
+  `docker network ls` 数量为 21→20（仅少旧网络、无新增），`docker inspect fn-tunnel-gateway` 显示容器
+  **仅接入 `trim-default`**（系统默认 bridge，172.18.0.0/16 段），`trim-default` 的容器列表包含 `fn-tunnel-gateway`；
+  打包后 Compose YAML 解析结果为 `services.gateway.networks=['trim-default']`、顶层
+  `networks.trim-default={external: true, name: trim-default}`，无 `driver`/`ipam`/`subnet` 声明；
 - fnOS 成功拉取 `node:20-alpine`（Node 20），创建并启动容器 `fn-tunnel-gateway`：
   `Up (healthy)`、`0.0.0.0:18081->18081/tcp`、`image=node:20-alpine`；
 - 首次安装已由 `cmd/install_callback` 在应用共享配置目录生成公开模板配置
@@ -335,7 +346,7 @@ tail -n 50 /var/log/apps/fn-tunnel-gateway.log   # 应用启动/生命周期输�
 - `appcenter-cli stop fn-tunnel-gateway` → 状态 `stopped`、容器 `Exited (0)`、网关日志记录 `SIGTERM` 优雅退出；
   `appcenter-cli start fn-tunnel-gateway` → 状态 `running`、容器再次 `Up (healthy)`、日志重新 `server.listen`；
 - `/healthz` 返回 `{"status":"ok"}`、`/readyz` 返回 `{"status":"ready"}`、`/` 返回网关状态页；
-- 在运行中的应用容器内用其 Node 20 以真实配置令牌连接 `ws://127.0.0.1:18081/wisp/`：
+- 1.0.1 在 `trim-default` 网络下，在运行中的应用容器内用其 Node 20 以真实配置令牌连接 `ws://127.0.0.1:18081/wisp/`：
   有效令牌收到 `STATE READY`（`stateCode=0`，4 字节帧）；无效令牌被拒绝并返回 `HTTP 403`；
 - `appcenter-cli uninstall fn-tunnel-gateway` 成功清理 `/var/apps/fn-tunnel-gateway` 与 `<存储卷>/@appcenter/fn-tunnel-gateway`；
   实测卸载后应用共享配置目录仍保留（因此卸载前请备份配置）；
@@ -348,7 +359,8 @@ tail -n 50 /var/log/apps/fn-tunnel-gateway.log   # 应用启动/生命周期输�
 - FN Connect「快捷访问」到 Windows / Android 客户端的端到端连接（容器名 `fn-tunnel-gateway`、端口 18081 与机制保持不变，但本次未操作客户端）；
 - 覆盖升级（用更高版本 `.fpk` 安装并验证升级脚本/数据保留）与文件管理器对共享配置的图形化编辑；
 - 卸载后共享配置是否在更广场景下始终保留（本次观察到保留，仍建议先备份）。
-- 通过飞牛开发者中心提交审核/发布上线（签名包已通过 `fnpack` 构建并在真机本地安装验证，审核流程本身尚未提交）。
+- 通过飞牛开发者中心复审/发布上线（1.0.0 审核被指出自定义 Docker bridge 问题；1.0.1 已改为复用
+  `trim-default` 网络并在真机验证无新增网络，最终复审结果以平台为准）。
 
 ## 10. 官方参考链接
 

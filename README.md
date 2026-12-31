@@ -143,27 +143,27 @@ docker logs --tail 50 fn-tunnel-gateway
 
 `fnos/` 新增了一个符合[飞牛应用开放平台](https://developer.fnnas.com/docs/guide/)规范的飞牛应用 **FN Tunnel 网关**：用官方 `fnpack` 打包成 `.fpk`，在飞牛「应用中心 → 手动安装」即可一键部署，由 fnOS 托管网关容器的启停。**原有 `linux/` 网关保持不变**，两种方式二选一，不要同时运行。
 
-应用要点：应用名与容器名均为 `fn-tunnel-gateway`（客户端自动发现逻辑不变），宿主端口仍为 `18081`，镜像使用官方多架构 `node:20-alpine`（无需私有镜像仓库），网关源码在打包时从 `linux/` 同步进包。
+应用要点：应用名与容器名均为 `fn-tunnel-gateway`（客户端自动发现逻辑不变），宿主端口仍为 `18081`，镜像使用官方多架构 `node:20-alpine`（无需私有镜像仓库），网关源码在打包时从 `linux/` 同步进包。Compose 通过 `external: true` 复用飞牛系统默认网络 **`trim-default`**，不创建项目专属 Docker bridge、不占用额外网段（满足应用商店审核要求）。
 
 1. 构建 `.fpk`（需要 Node.js ≥ 20 与官方 [`fnpack`](https://developer.fnnas.com/docs/cli/fnpack/) 1.3.4+）：
 
    ```powershell
    cd fnos
    $env:FNPACK_BIN = 'C:\tools\fnpack.exe'   # fnpack 可执行文件路径，或加入 PATH
-   node scripts/build-fpk.mjs              # 产出 fnos/dist/fn-tunnel-gateway-1.0.0.fpk（默认未签名调试包）
+   node scripts/build-fpk.mjs              # 产出 fnos/dist/fn-tunnel-gateway-1.0.1.fpk（默认未签名调试包）
    ```
 
-   bash 下为 `FNPACK_BIN=/path/to/fnpack node scripts/build-fpk.mjs`。需要签名包时，按[应用签名](https://developer.fnnas.com/docs/quick-started/app-signing/)配置证书并 `fnpack cert import` 后运行 `node scripts/build-fpk.mjs --sign`。也可直接从 [GitHub Releases v1.2.0](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.2.0) 下载已签名的成品 `FNConnectTunnel-fnOS-1.0.0.fpk`，跳过构建。
+   bash 下为 `FNPACK_BIN=/path/to/fnpack node scripts/build-fpk.mjs`。需要签名包时，按[应用签名](https://developer.fnnas.com/docs/quick-started/app-signing/)配置证书并 `fnpack cert import` 后运行 `node scripts/build-fpk.mjs --sign`。也可直接从 [GitHub Releases v1.2.1](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.2.1) 下载已签名的成品 `FNConnectTunnel-fnOS-1.0.1.fpk`，跳过构建。
 2. 安装到飞牛（两种方式任选）：
-   - **应用中心**：打开应用中心 → 手动安装 → 选择 `FNConnectTunnel-fnOS-1.0.0.fpk`（Release 资产已使用开发者证书签名；自行构建的未签名调试包会出现「未经验证应用安全提示」，确认包来源可信后继续）。
-   - **SSH + appcenter-cli**：`appcenter-cli install-fpk /tmp/FNConnectTunnel-fnOS-1.0.0.fpk`（需要 root 或具备应用中心 RPC 权限的账号，必要时加 `sudo`），随后 `appcenter-cli start fn-tunnel-gateway`。实测本地安装（包括签名包）时 CLI 仍会输出 `Accepting package signature risk for local application` 提示后继续，确认来源可信即可。
+   - **应用中心**：打开应用中心 → 手动安装 → 选择 `FNConnectTunnel-fnOS-1.0.1.fpk`（Release 资产已使用开发者证书签名；自行构建的未签名调试包会出现「未经验证应用安全提示」，确认包来源可信后继续）。
+   - **SSH + appcenter-cli**：`appcenter-cli install-fpk /tmp/FNConnectTunnel-fnOS-1.0.1.fpk`（需要 root 或具备应用中心 RPC 权限的账号，必要时加 `sudo`），随后 `appcenter-cli start fn-tunnel-gateway`。本地安装 `.fpk` 时 CLI 可能输出 `Accepting package signature risk for local application` 提示后继续，确认来源可信即可。
 3. 安装后通常会自动启动。首次安装/启动时，配置自动生成在应用数据共享目录 `fn-tunnel-gateway/config/config.json`（实测位于 `<存储卷>/@appshare/fn-tunnel-gateway/config/config.json`，也可经稳定软链 `/var/apps/fn-tunnel-gateway/shares/config/config.json` 访问；模板内置公开示例令牌，生产请按下方安全注意事项替换）。编辑后需在应用中心停止并重新启动应用。
 4. 验证：`curl http://<NAS IP>:18081/healthz`、`curl http://<NAS IP>:18081/readyz` 应分别返回 `{"status":"ok"}`、`{"status":"ready"}`；`docker ps --filter name=fn-tunnel-gateway` 应可见运行中的 `Up (healthy)` 容器；网关日志用 `docker logs fn-tunnel-gateway` 查看。
 5. FN Connect 与客户端接入方式与 `linux/` 部署相同：在飞牛 Docker 中通过 `fn-tunnel-gateway` 容器的「快捷访问」18081 入口获取网关地址，客户端登录后会自动识别并回填。
 
 > **安装前注意**：若此前已按 `linux/` 部署过原网关，请先在飞牛 Docker 中停止并删除 `fn-tunnel-gateway` 容器（或执行 `docker compose down`）以释放 `18081` 端口和容器名。完整的安装、配置、升级、卸载与排障步骤见 **[`docs/FNOS_APP_INSTALL.md`](docs/FNOS_APP_INSTALL.md)**；构建与实测范围见 [`fnos/README.md`](fnos/README.md)。
 
-> **真机实测结果**：已在真实飞牛 fnOS 1.2.1202（x86_64）上通过 `appcenter-cli install-fpk` 安装、启动、停止、重启、迁移真实配置与健康检查；应用 `running`，容器 `fn-tunnel-gateway` 为 `Up (healthy)`（`node:20-alpine`，18081 映射正常）。使用迁入的真实配置令牌连接 `/wisp/` 收到 `STATE READY`，无效令牌返回 `HTTP 403`。已使用开发者证书签名（RSA-SHA256，内嵌 `META-INF/signature.json` 与证书），签名包在真机卸载旧实例后重新安装验证通过。实测发现并修复了只读 `/app` 下缺少 `/app/config` 挂载点导致容器启动失败的问题（已加入自动化测试）。真机尚未覆盖的项目见教程第 9 节。
+> **真机实测结果**：已在真实飞牛 fnOS 1.2.1202（x86_64）上通过 `appcenter-cli install-fpk` 安装签名包 **1.0.1**、启动、停止、重启、迁移真实配置与健康检查；应用 `running`，容器 `fn-tunnel-gateway` 为 `Up (healthy)`（`node:20-alpine`，18081 映射正常）。**网络已按审核意见修复为仅接入系统 `trim-default`（external）**：真机卸载 1.0.0 后安装 1.0.1，`docker network ls` 数量 21→20，未新建任何项目专属 bridge，容器仅挂在 `trim-default` 上。使用真实配置令牌连接 `/wisp/` 收到 `STATE READY`，无效令牌返回 `HTTP 403`。已使用开发者证书签名（RSA-SHA256，内嵌 `META-INF/signature.json` 与证书）。此前还修复了只读 `/app` 下缺少 `/app/config` 挂载点导致容器启动失败的问题（已加入自动化测试）。真机尚未覆盖的项目见教程第 9 节。
 
 ### 三、Windows 客户端
 

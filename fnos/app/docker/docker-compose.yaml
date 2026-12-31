@@ -30,9 +30,20 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    # Reuse fnOS's system default network instead of letting Compose create a
+    # project-specific bridge with an extra subnet (app store review rule).
+    networks:
+      - trim-default
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:18081/healthz"]
       interval: 30s
       timeout: 3s
       retries: 3
       start_period: 5s
+
+# System-provided fnOS bridge (present on every fnOS Docker host); external
+# means Compose never creates or owns it and allocates no additional subnet.
+networks:
+  trim-default:
+    external: true
+    name: trim-default
