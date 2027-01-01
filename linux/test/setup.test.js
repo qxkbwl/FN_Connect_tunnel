@@ -153,7 +153,7 @@ test('first-run setup page is served on the local management listener when uncon
     assert.match(html, /至少 16 位/);
     assert.match(html, /随机生成/);
     assert.match(html, /默认不允许访问任何内网目标/);
-    assert.match(html, /<code>127\.0\.0\.1:18081<\/code>/);
+    assert.equal(html.includes('127.0.0.1:18081'), false, 'top access hint was removed');
     assert.match(html, /对外网关端口/);
     assert.match(html, /id="gateway-port"/);
     assert.match(html, /id="tcp-mode"/);
@@ -212,7 +212,8 @@ test('unified gateway socket serves the setup UI under /app/fn-tunnel-gateway an
     assert.equal(page.status, 200);
     assert.match(page.body, /首次安全设置/);
     assert.match(page.body, /<script src="setup\.js"/);
-    assert.match(page.body, /仅 NAS 本机 \/ SSH 隧道/);
+    assert.equal(page.body.includes('SSH'), false, 'SSH hint must not appear on the setup page');
+    assert.equal(page.body.includes('仅 NAS 本机'), false, 'top access hint was removed');
     const asset = await uiRequest(uiSocket, 'GET', '/app/fn-tunnel-gateway/setup.js');
     assert.equal(asset.status, 200);
     assert.match(asset.body, /fetch\('api\/setup'/);
