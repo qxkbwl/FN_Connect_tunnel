@@ -5,6 +5,10 @@
   var tokenInput = document.getElementById('token');
   var gatewayPortInput = document.getElementById('gateway-port');
   var targetsInput = document.getElementById('targets');
+  var tcpMode = document.getElementById('tcp-mode');
+  var udpMode = document.getElementById('udp-mode');
+  var tcpCustom = document.getElementById('tcp-custom');
+  var udpCustom = document.getElementById('udp-custom');
   var tcpInput = document.getElementById('tcp-ports');
   var udpInput = document.getElementById('udp-ports');
   var generateBtn = document.getElementById('generate-token');
@@ -29,6 +33,24 @@
     return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
   }
 
+  function syncPortMode(modeSelect, customBox) {
+    customBox.hidden = modeSelect.value !== 'custom';
+  }
+
+  function readPortSelection(modeSelect, customInput, protocol) {
+    if (modeSelect.value === 'all') return 'all';
+    var value = customInput.value.trim();
+    if (!value) {
+      throw new Error('已选择自定义 ' + protocol + ' 端口，请填写端口（如 80,443），或改选「全部端口（all）」。');
+    }
+    return value;
+  }
+
+  tcpMode.addEventListener('change', function () { syncPortMode(tcpMode, tcpCustom); });
+  udpMode.addEventListener('change', function () { syncPortMode(udpMode, udpCustom); });
+  syncPortMode(tcpMode, tcpCustom);
+  syncPortMode(udpMode, udpCustom);
+
   generateBtn.addEventListener('click', function () {
     tokenInput.value = randomToken();
     tokenInput.focus();
@@ -38,6 +60,15 @@
   form.addEventListener('submit', function (event) {
     event.preventDefault();
     errorBox.hidden = true;
+    var tcpPorts;
+    var udpPorts;
+    try {
+      tcpPorts = readPortSelection(tcpMode, tcpInput, 'TCP');
+      udpPorts = readPortSelection(udpMode, udpInput, 'UDP');
+    } catch (err) {
+      showError(err.message);
+      return;
+    }
     submitBtn.disabled = true;
     submitBtn.textContent = '正在保存并锁定…';
     fetch('api/setup', {
@@ -47,8 +78,8 @@
         token: tokenInput.value.trim(),
         gatewayPort: gatewayPortInput.value.trim(),
         targets: targetsInput.value,
-        tcpPorts: tcpInput.value,
-        udpPorts: udpInput.value,
+        tcpPorts: tcpPorts,
+        udpPorts: udpPorts,
       }),
       cache: 'no-store',
     }).then(function (response) {

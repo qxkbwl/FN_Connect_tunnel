@@ -63,7 +63,7 @@
     .notice strong { color: var(--warn); }
     label { display: block; margin: 14px 0 5px; font-size: 14px; color: var(--text); }
     .hint { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); }
-    input, textarea {
+    input, textarea, select {
       width: 100%;
       padding: 9px 11px;
       border-radius: 7px;
@@ -148,12 +148,27 @@
       <textarea id="targets" name="targets" spellcheck="false" placeholder="例如：192.168.1.0/24"></textarea>
       <p class="hint">默认拒绝全部；请只填写确实需要访问的内网目标，不要填写 0.0.0.0/0 或 ::/0。</p>
 
-      <label for="tcp-ports">允许的 TCP 端口（逗号分隔，或 all；留空表示不允许 TCP）</label>
-      <input id="tcp-ports" name="tcp_ports" type="text" spellcheck="false" placeholder="例如：80,443 或 all">
-      <p class="hint">只有填写了允许的目标网段时，端口才生效；这些是隧道可访问的内网目标端口，与本地管理端口 18081 无关。</p>
+      <label for="tcp-mode">允许的 TCP 端口</label>
+      <select id="tcp-mode" name="tcp_mode">
+        <option value="all" selected>全部端口（all）</option>
+        <option value="custom">自定义端口…</option>
+      </select>
+      <div id="tcp-custom" hidden>
+        <label for="tcp-ports">自定义 TCP 端口（逗号分隔，1–65535）</label>
+        <input id="tcp-ports" name="tcp_ports" type="text" inputmode="numeric" spellcheck="false" placeholder="例如：80,443">
+      </div>
+      <p class="hint">默认 <code>all</code>；只有选择「自定义端口」时才显示输入框。这些是隧道可访问的内网目标端口，与本地管理端口 18081 无关。</p>
 
-      <label for="udp-ports">允许的 UDP 端口（逗号分隔，或 all；留空表示不允许 UDP）</label>
-      <input id="udp-ports" name="udp_ports" type="text" spellcheck="false" placeholder="例如：53,5353 或 all">
+      <label for="udp-mode">允许的 UDP 端口</label>
+      <select id="udp-mode" name="udp_mode">
+        <option value="all" selected>全部端口（all）</option>
+        <option value="custom">自定义端口…</option>
+      </select>
+      <div id="udp-custom" hidden>
+        <label for="udp-ports">自定义 UDP 端口（逗号分隔，1–65535）</label>
+        <input id="udp-ports" name="udp_ports" type="text" inputmode="numeric" spellcheck="false" placeholder="例如：53,5353">
+      </div>
+      <p class="hint">默认 <code>all</code>；只有选择「自定义端口」时才显示输入框。</p>
 
       <button type="submit" class="primary" id="submit-setup">完成首次设置并锁定</button>
       <div id="error" role="alert" hidden></div>

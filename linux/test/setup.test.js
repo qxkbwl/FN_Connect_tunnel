@@ -156,6 +156,13 @@ test('first-run setup page is served on the local management listener when uncon
     assert.match(html, /<code>127\.0\.0\.1:18081<\/code>/);
     assert.match(html, /对外网关端口/);
     assert.match(html, /id="gateway-port"/);
+    assert.match(html, /id="tcp-mode"/);
+    assert.match(html, /id="udp-mode"/);
+    assert.match(html, /<option value="all" selected>全部端口（all）<\/option>/);
+    assert.match(html, /<option value="custom">自定义端口…<\/option>/);
+    assert.match(html, /id="tcp-custom" hidden/);
+    assert.match(html, /id="udp-custom" hidden/);
+    assert.match(html, /只有选择「自定义端口」时才显示输入框/);
     assert.match(html, /不能是 <code>18081<\/code>|不能是 __LISTEN_PORT__|不能是 18081/);
     assert.match(html, /卸载并重新安装应用/);
     assert.match(html, /<script src="setup\.js"/);
@@ -170,6 +177,10 @@ test('first-run setup page is served on the local management listener when uncon
     const js = await fetch(`http://127.0.0.1:${srv.port}/setup.js`);
     assert.equal(js.status, 200);
     assert.match(js.headers.get('content-type') || '', /javascript/);
+    const jsText = await js.text();
+    assert.match(jsText, /fetch\('api\/setup'/);
+    assert.match(jsText, /modeSelect\.value === 'all'\) return 'all'/);
+    assert.match(jsText, /syncPortMode\(tcpMode, tcpCustom\)/);
     const notPost = await fetch(`http://127.0.0.1:${srv.port}/api/setup`);
     assert.equal(notPost.status, 405);
     assert.equal(srv.gatewayServer.listening, false, 'no external gateway listener may exist before setup');

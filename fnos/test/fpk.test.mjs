@@ -521,6 +521,11 @@ test('staged gateway runtime serves health, ready and landing endpoints', async 
     assert.equal(uiSetup.status, 200);
     assert.match(uiSetup.body, /首次安全设置/);
     assert.match(uiSetup.body, /<script src="setup\.js"/);
+    assert.match(uiSetup.body, /id="tcp-mode"/);
+    assert.match(uiSetup.body, /id="udp-mode"/);
+    assert.match(uiSetup.body, /<option value="all" selected>全部端口（all）<\/option>/);
+    assert.match(uiSetup.body, /id="tcp-custom" hidden/);
+    assert.match(uiSetup.body, /id="udp-custom" hidden/);
     const uiAsset = await uiRequest(uiSocket, 'GET', '/app/fn-tunnel-gateway/setup.js');
     assert.equal(uiAsset.status, 200);
     assert.match(uiAsset.body, /fetch\('api\/setup'/);

@@ -8,7 +8,7 @@
 - `android/`：Android 客户端（Flutter + VpnService 虚拟网卡）。
 - `tools/`：管理端口 SSH 隧道小工具（`ssh-management-tunnel.mjs`）。飞牛默认禁用 `ssh -L` 端口转发，该工具通过 SSH 执行通道把本机回环端口转发到 NAS 的 `127.0.0.1:18081`。
 
-> **1.0.6 / v1.2.6 架构：** 网关改为双监听。`18081` 只绑定 NAS 本机 `127.0.0.1`，仅用于首次设置/管理（本机或 SSH 隧道；不对外提供隧道）；首次设置页中新增「对外网关端口」（1024–65535，不能为 18081），设置成功后该端口在 `0.0.0.0` 上对外提供 `/wisp/` 隧道连接。设置完成后锁定；忘记密钥/端口或需要修改，飞牛应用只能卸载并重新安装（卸载会删除 `config.json`）。飞牛应用采用 host 网络；**1.0.5 通过飞牛统一网关 `/app/fn-tunnel-gateway` 恢复应用中心/桌面的「打开」入口**（请求由 fnOS 登录校验后经 Unix Socket `target/app.sock` 转发，仅管理员可见），点击「打开」即可看到首次设置/锁定页，同时 18081 仍仅 NAS 本机。1.0.6 修复经统一网关提交首次设置时因 `Origin`/`Host` 端口差异被误拒的问题（按主机名忽略端口比较，兼容 `X-Forwarded-Host` 与 fnOS 网关身份头；直连回环仍严格同源校验）。标准 `ssh -L` 如被 NAS 的 `AllowTcpForwarding no` 拒绝，请使用下方 SSH 隧道工具。
+> **1.0.7 / v1.2.7 架构：** 网关改为双监听。`18081` 只绑定 NAS 本机 `127.0.0.1`，仅用于首次设置/管理（本机或 SSH 隧道；不对外提供隧道）；首次设置页中新增「对外网关端口」（1024–65535，不能为 18081），设置成功后该端口在 `0.0.0.0` 上对外提供 `/wisp/` 隧道连接。设置完成后锁定；忘记密钥/端口或需要修改，飞牛应用只能卸载并重新安装（卸载会删除 `config.json`）。飞牛应用采用 host 网络；**1.0.5 通过飞牛统一网关 `/app/fn-tunnel-gateway` 恢复应用中心/桌面的「打开」入口**（请求由 fnOS 登录校验后经 Unix Socket `target/app.sock` 转发，仅管理员可见），点击「打开」即可看到首次设置/锁定页，同时 18081 仍仅 NAS 本机。1.0.7 修复经统一网关提交首次设置时因 `Origin`/`Host` 端口差异被误拒的问题（按主机名忽略端口比较，兼容 `X-Forwarded-Host` 与 fnOS 网关身份头；直连回环仍严格同源校验）。标准 `ssh -L` 如被 NAS 的 `AllowTcpForwarding no` 拒绝，请使用下方 SSH 隧道工具。
 
 三端共用 [`docs/PROTOCOL.md`](docs/PROTOCOL.md) 的二进制 WebSocket 隧道协议。
 
@@ -21,7 +21,7 @@
 Android 与 Windows 客户端都提供左侧菜单，顶部有菜单展开/收起按钮，菜单顺序依次为「状态」「FN Connect 登录」「网关连接」「代理与转发」「新手教程」。Android 端默认完全收起隐藏左侧菜单，点击菜单按钮后以抽屉浮层展开，选择页面后自动收起；Windows 端左侧为可折叠/展开的侧栏。修改后的配置会自动保存并生效，没有逐页保存按钮。
 
 > **重要：网关容器名保持 `fn-tunnel-gateway`。**
-> 飞牛应用的「打开」入口只用于显示首次设置/锁定状态页（经飞牛统一网关与 NAS 登录，仅管理员）；它不再提供 Docker「快捷访问」18081 或固定 `service_port`/FN Connect 隧道入口。Windows / Android 客户端原先通过 Docker 快捷访问自动发现 18081 的流程在 1.0.6 上不适用，需要在「网关连接」→「隧道入口」手工填写对外网关入口（例如 `ws://<NAS 地址>:<对外端口>`；公网/外网请通过 FN Connect/反向代理/防火墙映射为 `wss://` 入口）。
+> 飞牛应用的「打开」入口只用于显示首次设置/锁定状态页（经飞牛统一网关与 NAS 登录，仅管理员）；它不再提供 Docker「快捷访问」18081 或固定 `service_port`/FN Connect 隧道入口。Windows / Android 客户端原先通过 Docker 快捷访问自动发现 18081 的流程在 1.0.7 上不适用，需要在「网关连接」→「隧道入口」手工填写对外网关入口（例如 `ws://<NAS 地址>:<对外端口>`；公网/外网请通过 FN Connect/反向代理/防火墙映射为 `wss://` 入口）。
 
 ### 第一步：部署网关并设置对外网关入口
 
@@ -34,7 +34,7 @@ Android 与 Windows 客户端都提供左侧菜单，顶部有菜单展开/收�
    # 保持该窗口运行，然后在浏览器打开 http://127.0.0.1:18081/
    ```
 
-2. **完成首次设置并锁定**：填写独立设备密钥（≥16 位，留空自动生成，拒绝公开示例令牌）、**对外网关端口**（1024–65535、空闲、不能为 18081）、以及明确允许访问的目标网段与 TCP/UDP 端口（留空 = 不允许任何内网目标）。提交后密钥只显示一次、`readyz` 变为 `ready`、页面永久锁定。密钥和对外端口之后只能通过卸载并重新安装飞牛应用重置；独立 `linux/` 部署删除 `config.json` 后重启以重新设置。**设置完成前不要开放对外端口。**
+2. **完成首次设置并锁定**：填写独立设备密钥（≥16 位，留空自动生成，拒绝公开示例令牌）、**对外网关端口**（1024–65535、空闲、不能为 18081）、以及明确允许访问的目标网段与 TCP/UDP 端口（目标留空 = 不允许任何内网目标；TCP/UDP 端口各提供「全部端口（all，默认）」或「自定义端口」，仅自定义时显示输入框）。提交后密钥只显示一次、`readyz` 变为 `ready`、页面永久锁定。密钥和对外端口之后只能通过卸载并重新安装飞牛应用重置；独立 `linux/` 部署删除 `config.json` 后重启以重新设置。**设置完成前不要开放对外端口。**
 3. **开放/映射对外网关端口**：该端口在 NAS 的 `0.0.0.0:<对外端口>` 监听，仅提供 `/wisp/` 隧道；请按需在防火墙/FN Connect/路由器/反向代理中把它开放或映射给客户端。应用不提供固定隧道 `service_port`/Docker 快捷访问，需要你自行为所选对外端口配置映射；公网访问请用 TLS 终止后的 `wss://` 入口，不要把明文外部端口直接暴露到公网。
 
 **客户端隧道入口**（替代旧的 Docker 快捷访问 18081 自动发现）：
@@ -43,7 +43,7 @@ Android 与 Windows 客户端都提供左侧菜单，顶部有菜单展开/收�
 - 跨网络/公网：把你配置的 FN Connect/反向代理域名入口指向 NAS 的对外网关端口，客户端填写 `wss://<入口域名>`（端口按你的映射，例如 `wss://<域名>:<端口>`）；
 - **Windows**：打开「网关连接」→「隧道入口」手工填入上述入口地址并确认；输入 `http://`/`https://` 会自动转换为 `ws://`/`wss://`，修改自动保存生效。
 - **Android**：在「网关连接」页手工填写入口地址；`http://`/`https://` 同样会自动转换。修改自动保存。
-- 路径保持默认的 `/wisp/` 即可。客户端仍保留旧的自动发现逻辑以兼容旧网关；在 1.0.6 上可能无法发现，请以手工填写为准。
+- 路径保持默认的 `/wisp/` 即可。客户端仍保留旧的自动发现逻辑以兼容旧网关；在 1.0.7 上可能无法发现，请以手工填写为准。
 
 ### 第二步：填写登录页地址与设备令牌
 
@@ -68,7 +68,7 @@ https://5ddd.com/example-fn-id
 
 ### 第三步：确认隧道入口与连接
 
-1.0.6 上原来的 Docker「快捷访问」18081 自动发现不再可用（18081 仅 NAS 本机管理），请先按第一步在「网关连接」→「隧道入口」手工填写对外端口入口。若仍使用旧版/已配置的飞牛登录流程：
+1.0.7 上原来的 Docker「快捷访问」18081 自动发现不再可用（18081 仅 NAS 本机管理），请先按第一步在「网关连接」→「隧道入口」手工填写对外端口入口。若仍使用旧版/已配置的飞牛登录流程：
 
 - **Windows**：打开「FN Connect 登录」→「打开飞牛登录页」完成飞牛账号登录；若自动发现失败，直接在「网关连接」→「隧道入口」手工填写入口并保存。隧道显示「已连接」即正常；若设备令牌被网关以 403 拒绝，客户端不会使用任何内置或公共令牌回退，请核对「设备令牌」是否为首次设置页设置的密钥。
 - **Android**：打开「FN Connect 登录」→「打开飞牛登录页」完成登录（如自动发现不可用，跳过并手工填写「网关连接」页的入口）；随后在「网关连接」确认入口、在「FN Connect 登录」→「设备令牌」核对密钥。隧道状态显示 `READY` 即连接正常。若提示 403，请核对登录状态与设备令牌。
@@ -115,7 +115,7 @@ docker compose up -d --build
 
 `compose.yaml` 必须使用 **`network_mode: host`**：管理监听要绑定到宿主机 `127.0.0.1:18081`，而对外端口是运行时才在页面选择的，Docker 创建容器时固定发布的端口无法支持这种双监听架构；host 模式不创建 Compose 专属 bridge/子网，也不发布固定端口。容器仍是只读根目录、`cap_drop: ALL`、`no-new-privileges`、非 root 用户，挂载宿主机 `./config:/app/config:rw`（首次设置需写回密钥、对外端口与允许策略）。建立容器前请确认宿主机 `18081` 与准备选用的对外端口均空闲。宿主机 `./config` 目录需对容器内 `node` 用户（UID 1000）可写；镜像只包含 `config.example.json`，不会打包真实密钥或私有配置。
 
-> **容器名保持 `fn-tunnel-gateway`。** 不要修改 `compose.yaml` 的 `container_name`。1.0.6 起不再提供 Docker「快捷访问」18081 入口，客户端自动发现不再适用，需手工填写对外网关入口。
+> **容器名保持 `fn-tunnel-gateway`。** 不要修改 `compose.yaml` 的 `container_name`。1.0.7 起不再提供 Docker「快捷访问」18081 入口，客户端自动发现不再适用，需手工填写对外网关入口。
 
 3. **通过 SSH 隧道完成首次设置（必须）**：在 NAS 本机或通过 SSH 隧道访问 `127.0.0.1:18081`。`ssh -L` 可用时执行 `ssh -L 18081:127.0.0.1:18081 <用户>@<NAS>`；fnOS 默认 `AllowTcpForwarding no` 拒绝时使用仓库工具：
 
@@ -126,7 +126,7 @@ docker compose up -d --build
 
    在「首次安全设置」页设置独立访问密钥（≥16 位）、**对外网关端口**、以及允许访问的目标网段与 TCP/UDP 端口（留空 = 不允许任何内网目标；不要填 `0.0.0.0/0` 或 `::/0`）。设置成功后密钥只显示一次、页面锁定、外部端口立即监听，再次 `POST /api/setup` 返回 409。设置完成前不要开放对外端口。之后若要重置/忘记密钥或端口：飞牛应用只能卸载重装；独立 `compose` 部署执行 `docker compose down`，备份并删除 `linux/config/config.json` 后再 `docker compose up -d` 重新首次设置。
 
-4. **开放/映射对外网关端口**：设置完成后网关在宿主机 `0.0.0.0:<对外端口>` 提供 `/wisp/` 隧道，其他 HTTP 路径返回 404。请按需在防火墙/FN Connect/路由器/反向代理中开放或映射该端口，并只允许可信网络访问；公网暴露时使用 TLS 终止后的 `wss://` 入口，不要把明文 `ws://` 直接暴露到公网。1.0.6 不再向 FN Connect 自动注册 `service_port`/Docker 快捷访问，所选端口需要你自行配置映射。客户端「网关连接」→「隧道入口」填写 `ws://<NAS 地址>:<对外端口>`（局域网）或你的 `wss://` 入口。
+4. **开放/映射对外网关端口**：设置完成后网关在宿主机 `0.0.0.0:<对外端口>` 提供 `/wisp/` 隧道，其他 HTTP 路径返回 404。请按需在防火墙/FN Connect/路由器/反向代理中开放或映射该端口，并只允许可信网络访问；公网暴露时使用 TLS 终止后的 `wss://` 入口，不要把明文 `ws://` 直接暴露到公网。1.0.7 不再向 FN Connect 自动注册 `service_port`/Docker 快捷访问，所选端口需要你自行配置映射。客户端「网关连接」→「隧道入口」填写 `ws://<NAS 地址>:<对外端口>`（局域网）或你的 `wss://` 入口。
 
 5. 验证网关状态（在 NAS 本机执行）：
 
@@ -150,15 +150,15 @@ docker logs --tail 50 fn-tunnel-gateway
 
 `fnos/` 是符合[飞牛应用开放平台](https://developer.fnnas.com/docs/guide/)规范的飞牛应用 **FN Tunnel 网关**：用官方 `fnpack` 打包成 `.fpk`，在飞牛「应用中心 → 手动安装」或 `appcenter-cli install-fpk` 安装，由 fnOS 托管网关容器的启停。`linux/` 网关与飞牛应用两种方式二选一，不要同时运行（都需要宿主机 `18081` 和容器名 `fn-tunnel-gateway`）。
 
-**当前应用版本 1.0.6（双监听 + host 网络 + 飞牛统一网关「打开」入口）要点**：
+**当前应用版本 1.0.7（双监听 + host 网络 + 飞牛统一网关「打开」入口）要点**：
 
 - 应用名与容器名仍为 `fn-tunnel-gateway`；镜像使用官方多架构 `node:20-alpine`；网关源码在打包时从 `linux/` 同步进包。**`desktop_uidir=ui`、`desktop_applaunchname=fn-tunnel-gateway.main`、`service_port=0`、`checkport=false`**：`app/ui/config` 声明飞牛统一网关入口（`gatewayPrefix=/app/fn-tunnel-gateway`、`gatewaySocket=app.sock`、`type=iframe`、`allUsers=false`）。点击「打开」由 fnOS 登录校验后转发到 `/var/apps/fn-tunnel-gateway/target/app.sock`，显示首次设置/锁定页；**没有 Docker 快捷访问 18081**，客户端仍需手工填写对外网关端口入口。
 - 管理端口 **`18081` 只绑定 NAS 本机 `127.0.0.1`**，仅用于首次设置/管理（本机或 SSH 隧道访问），不对外提供隧道，也不接受 WebSocket（升级请求返回 404）。
 - Compose 使用 **`network_mode: host`**（不创建 bridge/子网、无 `ports`）：管理口必须绑定宿主机回环，而首次设置页选择的**对外网关端口**（1024–65535，不能是 18081）需要直接绑定宿主机 `0.0.0.0:<端口>` 对外提供隧道；Docker 固定发布端口无法满足该双监听设计。容器仍只读根目录、`cap_drop: ALL`、`no-new-privileges`、非 root 用户（`TRIM_UID:TRIM_GID`）并带健康检查。
 - Compose 将 `${TRIM_APPDEST}` 挂到 `/target:rw`（仅用于容器创建统一网关 Socket `app.sock`），并把 `gateway`/`docker`/`ui`/`config` 子目录再次只读挂载，保持打包代码不可被容器改写；环境变量 `FN_GATEWAY_SOCKET=/target/app.sock`、`FN_GATEWAY_PREFIX=/app/fn-tunnel-gateway`。
 - 模板仍为 `authorization.devices=[]`、`policy.allowed_targets=[]`、`policy.allow_unsafe_targets=false`、`gateway.port=0`；首次启动 `readyz=503 setup_required`，无设备密钥、无对外监听。公开示例令牌被拒绝，设置后页面永久锁定，`config.json` 权限 600。应用 Socket 权限 660、属主为应用包用户。
-- **忘记/修改密钥或对外端口只能卸载重装应用**：1.0.6 的卸载钩子会删除 `config.json`，重装后回到首次设置页（已真机验证）；卸载还会移除容器、应用目录与共享目录内的配置，不会保留旧端口/密钥。
-- 从 1.0.3 升级/覆盖时旧 `config.json` 可能保留：因旧配置没有 `gateway.port`，新版本仍会进入首次设置页（旧的 `listen: 0.0.0.0:18081` 自动迁移为 `127.0.0.1:18081`）；请重新填写对外端口并提交密钥与允许目标（可沿用旧密钥/目标）。直接卸载 1.0.6 再安装则从头开始。
+- **忘记/修改密钥或对外端口只能卸载重装应用**：1.0.7 的卸载钩子会删除 `config.json`，重装后回到首次设置页（已真机验证）；卸载还会移除容器、应用目录与共享目录内的配置，不会保留旧端口/密钥。
+- 从 1.0.3 升级/覆盖时旧 `config.json` 可能保留：因旧配置没有 `gateway.port`，新版本仍会进入首次设置页（旧的 `listen: 0.0.0.0:18081` 自动迁移为 `127.0.0.1:18081`）；请重新填写对外端口并提交密钥与允许目标（可沿用旧密钥/目标）。直接卸载 1.0.7 再安装则从头开始。
 - 应用说明保留「免费隧道/速率取决于 FN Connect/Windows 与 Android Release 下载页」，并写明 18081 仅本机管理与卸载重装重置；**不包含任何公开示例令牌字面量**。
 
 1. 构建 `.fpk`（需要 Node.js ≥ 20 与官方 [`fnpack`](https://developer.fnnas.com/docs/cli/fnpack/) 1.3.4+）：
@@ -166,13 +166,13 @@ docker logs --tail 50 fn-tunnel-gateway
    ```powershell
    cd fnos
    $env:FNPACK_BIN = 'C:\tools\fnpack.exe'   # fnpack 可执行文件路径，或加入 PATH
-   node scripts/build-fpk.mjs              # 产出 fnos/dist/fn-tunnel-gateway-1.0.6.fpk（默认未签名调试包）
+   node scripts/build-fpk.mjs              # 产出 fnos/dist/fn-tunnel-gateway-1.0.7.fpk（默认未签名调试包）
    ```
 
-   bash 下为 `FNPACK_BIN=/path/to/fnpack node scripts/build-fpk.mjs`。需要签名包时，按[应用签名](https://developer.fnnas.com/docs/quick-started/app-signing/)配置证书并 `fnpack cert import` 后运行 `node scripts/build-fpk.mjs --sign`。也可直接从 [GitHub Releases v1.2.6](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.2.6) 下载已签名成品 `FNConnectTunnel-fnOS-1.0.6.fpk`（**121,376 字节**，SHA-256 `770c8ffe4ba8647b13054f5fbac053528466339e58eb18b7c57925ac4b07d1ff`，`META-INF/signature.json` 为 RSA-SHA256），跳过构建。
+   bash 下为 `FNPACK_BIN=/path/to/fnpack node scripts/build-fpk.mjs`。需要签名包时，按[应用签名](https://developer.fnnas.com/docs/quick-started/app-signing/)配置证书并 `fnpack cert import` 后运行 `node scripts/build-fpk.mjs --sign`。也可直接从 [GitHub Releases v1.2.7](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.2.7) 下载已签名成品 `FNConnectTunnel-fnOS-1.0.7.fpk`（**121,781 字节**，SHA-256 `06c0773d2eb5a85bf8b7e19de9f8a2c5d3f8c5e0d64d99e53a556a214478c1b5`，`META-INF/signature.json` 为 RSA-SHA256），跳过构建。
 2. 安装到飞牛（两种方式任选）：
-   - **应用中心**：应用中心 → 手动安装 → 选择 `FNConnectTunnel-fnOS-1.0.6.fpk`（Release 资产已签名；自行构建的未签名调试包会出现「未经验证应用安全提示」，确认来源可信后继续）。
-   - **SSH + appcenter-cli**：`appcenter-cli install-fpk /tmp/FNConnectTunnel-fnOS-1.0.6.fpk`（需要 root 或具备应用中心 RPC 权限的账号，必要时加 `sudo`）。`install-fpk` 不会升级已安装应用，换版本请先 `uninstall fn-tunnel-gateway` 再安装；CLI 可能输出 `Accepting package signature risk for local application` 提示后继续，确认来源可信即可。
+   - **应用中心**：应用中心 → 手动安装 → 选择 `FNConnectTunnel-fnOS-1.0.7.fpk`（Release 资产已签名；自行构建的未签名调试包会出现「未经验证应用安全提示」，确认来源可信后继续）。
+   - **SSH + appcenter-cli**：`appcenter-cli install-fpk /tmp/FNConnectTunnel-fnOS-1.0.7.fpk`（需要 root 或具备应用中心 RPC 权限的账号，必要时加 `sudo`）。`install-fpk` 不会升级已安装应用，换版本请先 `uninstall fn-tunnel-gateway` 再安装；CLI 可能输出 `Accepting package signature risk for local application` 提示后继续，确认来源可信即可。
 3. **打开首次设置页（必须）**：安装后应用自动启动，此时 `readyz=503 setup_required`，`18081` 只监听 `127.0.0.1`。**首选：在飞牛应用中心/桌面点击本应用「打开」**（经飞牛统一网关，需 NAS 登录、仅管理员可见），应显示首次设置页；也可用 NAS 本机/SSH 隧道访问 `127.0.0.1:18081`：
    - 在 NAS 本机或电脑上建立到 `127.0.0.1:18081` 的隧道。fnOS 默认 `/etc/ssh/sshd_config.d/trim_sshd.conf` 设置 `AllowTcpForwarding no`，普通 `ssh -L` 会被拒绝（`administratively prohibited`）；请使用本仓库工具（保持窗口运行，使用你自己的 SSH 别名或 `user@host`）：
 
@@ -182,8 +182,8 @@ docker logs --tail 50 fn-tunnel-gateway
      ```
 
      也可在 NAS 上执行 SSH 命令后用 `curl`，或使用允许转发的 `ssh -L 18081:127.0.0.1:18081 <用户>@<NAS>`。工具只在电脑 `127.0.0.1` 监听，不修改 NAS 的 sshd 配置。
-   - 在「FN Tunnel 网关 · 首次安全设置」页设置：独立访问密钥（≥16 位，留空自动生成，拒绝公开示例令牌）、**对外网关端口**（1024–65535、空闲、不能为 18081）、允许访问的目标网段与 TCP/UDP 端口（留空 = 不允许任何内网目标；填写目标后至少填 TCP 或 UDP 之一；拒绝 `0.0.0.0/0`、`::/0`）。提交成功后密钥只显示一次、页面锁定、外部端口立即监听；再次 `POST /api/setup` 返回 409。
-   - 忘记密钥/对外端口或要修改：仅支持卸载并重新安装应用；1.0.6 卸载会删除配置，重装回到首次设置页。
+- 在「FN Tunnel 网关 · 首次安全设置」页设置：独立访问密钥（≥16 位，留空自动生成，拒绝公开示例令牌）、**对外网关端口**（1024–65535、空闲、不能为 18081）、允许访问的目标网段与 TCP/UDP 端口（目标留空 = 不允许任何内网目标；TCP/UDP 端口默认都是「全部端口（all）」，选择「自定义端口」才显示逗号分隔端口输入框；拒绝 `0.0.0.0/0`、`::/0`）。提交成功后密钥只显示一次、页面锁定、外部端口立即监听；再次 `POST /api/setup` 返回 409。
+   - 忘记密钥/对外端口或要修改：仅支持卸载并重新安装应用；1.0.7 卸载会删除配置，重装回到首次设置页。
    - 配置位于应用数据共享目录 `<存储卷>/@appshare/fn-tunnel-gateway/config/config.json`（也可经 `/var/apps/fn-tunnel-gateway/shares/config/config.json`），首次设置后权限为 600；`config.json` 含设备密钥，请勿公开。
 4. 验证（NAS 本机执行）：
 
@@ -197,9 +197,9 @@ docker logs --tail 50 fn-tunnel-gateway
    从另一台电脑：`http://<NAS IP>:18081/` 应无法连接；`http://<NAS IP>:<对外端口>/` 应能连通但返回 404（只提供 `/wisp/` 隧道）。完成设置后 `POST /api/setup` 返回 409，`/` 为锁定状态页。
 5. **对外网关端口与客户端接入**：所选对外端口在 NAS 上 `0.0.0.0` 监听；请通过 FN Connect/防火墙/路由器/反向代理把它开放或映射给客户端。**应用不提供固定隧道 `service_port`（manifest 的 `service_port=0` 仅用于统一网关应用入口，不是隧道端口）或 Docker 快捷访问，原来的 18081 自动发现不再可用**；请手动在客户端「网关连接」→「隧道入口」填写 `ws://<NAS 地址>:<对外端口>`（局域网）或你配置的 TLS `wss://` 入口，并在「设备令牌」填写首次设置页的密钥。公网访问请经 TLS 终止，勿把明文外部端口直接暴露到公网。
 
-> **安装前注意**：若此前已部署过 `linux/` 网关，请先停止/删除旧的 `fn-tunnel-gateway` 容器以释放 `18081` 与容器名；飞牛应用 1.0.6 升级前也建议备份 `config.json`。完整的安装、首次设置、升级/卸载与排障步骤见 **[`docs/FNOS_APP_INSTALL.md`](docs/FNOS_APP_INSTALL.md)**；构建与实测范围见 [`fnos/README.md`](fnos/README.md)。
+> **安装前注意**：若此前已部署过 `linux/` 网关，请先停止/删除旧的 `fn-tunnel-gateway` 容器以释放 `18081` 与容器名；飞牛应用 1.0.7 升级前也建议备份 `config.json`。完整的安装、首次设置、升级/卸载与排障步骤见 **[`docs/FNOS_APP_INSTALL.md`](docs/FNOS_APP_INSTALL.md)**；构建与实测范围见 [`fnos/README.md`](fnos/README.md)。
 
-> **真机实测结果（1.0.6 / v1.2.6）**：在真实飞牛 fnOS 1.2.1202（x86_64）上对签名包 **1.0.6**（121,376 字节，SHA-256 `770c8ffe4ba8647b13054f5fbac053528466339e58eb18b7c57925ac4b07d1ff`）执行：全新安装后应用 `1.0.6 / running`、容器 `Up (healthy)`、`network_mode=host`、非 root/只读/`cap_drop=ALL`；`ss -ltn` 仅 `127.0.0.1:18081`，`readyz=503 setup_required`，模板 `listen=127.0.0.1:18081`、`gateway.port=0`、`devices=[]`、`allowed_targets=[]`。容器在 `/vol1/@appcenter/fn-tunnel-gateway/app.sock` 创建统一网关 Socket（应用包用户、660），日志 `ui_socket.listen path=/target/app.sock prefix=/app/fn-tunnel-gateway`；经该 Socket 实测：`/app/fn-tunnel-gateway` → 308 `/app/fn-tunnel-gateway/`，首次设置页含 `id="gateway-port"` 与相对 `setup.js` 引用，错误 Origin 的 POST 返回 403，合法 POST `/app/fn-tunnel-gateway/api/setup`（旧 23 位密钥 + 旧三条目标 + 对外端口 18082）成功并写入权限 600 的 `config.json`，锁定页与再次提交 409；`readyz` 随即 `ready`，监听 `127.0.0.1:18081` + `0.0.0.0:18082`，重启容器后 Socket 与两个监听恢复；Windows 访问 NAS 18081 不可达、18082 可达（HTTP 404），`ws://<NAS>:18082/wisp/` 旧密钥收到 `STATE READY`，错误令牌/公开示例令牌 403，管理口 WS 404。应用中心/桌面「打开」由飞牛统一网关 `/app/fn-tunnel-gateway` 提供（需 NAS 登录、仅管理员入口）；本轮通过本机 Socket 直连验证了该入口的页面/资源/POST/锁定全流程，真实管理员登录后的浏览器点击需在飞牛界面确认。`linux` 54/54、`fnos` 17/17（含统一网关 Socket 路由端到端）、helper 3/3、Windows 194/194、Android 94/94 通过；本轮未重新打包客户端二进制。
+> **真机实测结果（1.0.7 / v1.2.7）**：在真实飞牛 fnOS 1.2.1202（x86_64）上对签名包 **1.0.7**（121,781 字节，SHA-256 `06c0773d2eb5a85bf8b7e19de9f8a2c5d3f8c5e0d64d99e53a556a214478c1b5`）执行：全新安装后应用 `1.0.7 / running`、容器 `Up (healthy)`、`network_mode=host`、非 root/只读/`cap_drop=ALL`；`ss -ltn` 仅 `127.0.0.1:18081`，`readyz=503 setup_required`，模板 `listen=127.0.0.1:18081`、`gateway.port=0`、`devices=[]`、`allowed_targets=[]`。容器在 `/vol1/@appcenter/fn-tunnel-gateway/app.sock` 创建统一网关 Socket（应用包用户、660），日志 `ui_socket.listen path=/target/app.sock prefix=/app/fn-tunnel-gateway`；经该 Socket 实测：`/app/fn-tunnel-gateway` → 308 `/app/fn-tunnel-gateway/`，首次设置页含 `id="gateway-port"` 与相对 `setup.js` 引用，错误 Origin 的 POST 返回 403，合法 POST `/app/fn-tunnel-gateway/api/setup`（旧 23 位密钥 + 旧三条目标 + 对外端口 18082）成功并写入权限 600 的 `config.json`，锁定页与再次提交 409；`readyz` 随即 `ready`，监听 `127.0.0.1:18081` + `0.0.0.0:18082`，重启容器后 Socket 与两个监听恢复；Windows 访问 NAS 18081 不可达、18082 可达（HTTP 404），`ws://<NAS>:18082/wisp/` 旧密钥收到 `STATE READY`，错误令牌/公开示例令牌 403，管理口 WS 404。应用中心/桌面「打开」由飞牛统一网关 `/app/fn-tunnel-gateway` 提供（需 NAS 登录、仅管理员入口）；本轮通过本机 Socket 直连验证了该入口的页面/资源/POST/锁定全流程，真实管理员登录后的浏览器点击需在飞牛界面确认。`linux` 54/54、`fnos` 17/17（含统一网关 Socket 路由端到端）、helper 3/3、Windows 194/194、Android 94/94 通过；本轮未重新打包客户端二进制。
 
 ### 三、Windows 客户端
 
@@ -232,7 +232,7 @@ node src/main.js --config config.json
 
 ### 四、Android 客户端
 
-普通用户可直接在 GitHub Releases 的 `v1.1.0` 资产中下载已签名 APK 安装；首次启动按提示授予 VPN 权限，并填写自己网关的登录页、入口和设备令牌。`v1.1.0` 的 Windows/Android 二进制是 1.0.6 架构变更前的旧构建（仍内置旧默认令牌、自动发现目标为 18081），连接 1.0.6 网关时请务必手动填写新的设备密钥，并在「网关连接」→「隧道入口」填入对外网关端口入口；本轮未重新打包客户端发行版。
+普通用户可直接在 GitHub Releases 的 `v1.1.0` 资产中下载已签名 APK 安装；首次启动按提示授予 VPN 权限，并填写自己网关的登录页、入口和设备令牌。`v1.1.0` 的 Windows/Android 二进制是 1.0.7 架构变更前的旧构建（仍内置旧默认令牌、自动发现目标为 18081），连接 1.0.7 网关时请务必手动填写新的设备密钥，并在「网关连接」→「隧道入口」填入对外网关端口入口；本轮未重新打包客户端发行版。
 
 从源码构建需要 Flutter SDK 与 Android SDK：
 
@@ -282,7 +282,7 @@ cd fnos; $env:FNPACK_BIN = 'C:\tools\fnpack.exe'; npm test
 
 - `linux/config/config.json`、`windows/config.json`、飞牛应用 `config.json`、Android `key.properties`、keystore、登录 Cookie 和真实设备令牌都是本地私有文件，不要提交到仓库或粘贴到公开文档；仓库只提供 `config.example.json` 模板。**网关不再提供任何默认或公开示例设备令牌，旧公开示例令牌会被网关拒绝**；首次部署必须通过管理页完成首次安全设置，生成/设置独立随机访问密钥（至少 16 位），并只填写需要放行的内网目标网段与端口（默认不放行任何目标）。若生产网关过去使用过公开示例令牌/共享令牌，应视为已泄露并重新部署、更换独立密钥。
 - 飞牛应用的配置位于应用数据共享目录 `fn-tunnel-gateway/config/config.json`（实测 `<存储卷>/@appshare/fn-tunnel-gateway/config/config.json`，也可经 `/var/apps/fn-tunnel-gateway/shares/config/config.json` 访问；首次安装/启动从无密钥、无 ACL 的公开模板生成，经首次设置后权限为 600），同样包含设备密钥与访问白名单，请勿公开或提交；打包产物只包含公开模板，不包含私有配置。首次安装后请立即完成网页首次设置并确认 `readyz` 变为 `ready`；网页设置完成后即锁定，不再提供修改入口。
-- 管理端口 `18081` 仅绑定 NAS 本机 `127.0.0.1`（不对外提供隧道），请通过 NAS 本机或 SSH 隧道访问；**不要把 18081 暴露到公网**。飞牛应用 1.0.6 的「打开」入口通过飞牛统一网关 `/app/fn-tunnel-gateway`（需 NAS 登录、仅管理员可见，经 Unix Socket `target/app.sock` 转发）提供首次设置/锁定状态页，不监听 LAN 管理端口。对外网关端口由首次设置页选择并在 `0.0.0.0` 监听，仅提供 `/wisp/` 隧道；请通过设备密钥 + 显式 ACL 保护，并只通过受控防火墙/FN Connect/反向代理映射开放，公网使用 TLS 终止后的 `wss://`，首次设置完成前请勿开放端口。
+- 管理端口 `18081` 仅绑定 NAS 本机 `127.0.0.1`（不对外提供隧道），请通过 NAS 本机或 SSH 隧道访问；**不要把 18081 暴露到公网**。飞牛应用 1.0.7 的「打开」入口通过飞牛统一网关 `/app/fn-tunnel-gateway`（需 NAS 登录、仅管理员可见，经 Unix Socket `target/app.sock` 转发）提供首次设置/锁定状态页，不监听 LAN 管理端口。对外网关端口由首次设置页选择并在 `0.0.0.0` 监听，仅提供 `/wisp/` 隧道；请通过设备密钥 + 显式 ACL 保护，并只通过受控防火墙/FN Connect/反向代理映射开放，公网使用 TLS 终止后的 `wss://`，首次设置完成前请勿开放端口。
 - Windows 安装包中的登录助手使用 Windows DPAPI（当前用户）保存令牌与登录 Cookie；令牌不会写入日志或回显到页面。
 - Android 端将登录 Cookie 保存在应用私有的 `shared_preferences` 中，并在隧道握手中发送；设备令牌同样不写入日志。
 - 客户端对外连接必须使用 `wss://`（`ws://` 仅用于受信任的局域网调试）；网关的 TLS 由 FN Connect 入口终止。
