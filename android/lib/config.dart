@@ -205,7 +205,7 @@ class PortForwardConfig {
 
 class AppConfig {
   const AppConfig({
-    this.entryUrl = 'ws://192.168.1.10:18081/',
+    this.entryUrl = 'ws://192.168.1.10:18082/',
     this.path = '/wisp/',
     this.deviceToken = defaultDeviceToken,
     this.loginUrl = defaultLoginUrl,
@@ -357,7 +357,7 @@ class AppConfig {
     final forwards = json['portForwards'];
     final routes = json['vpnRoutes'];
     return AppConfig(
-      entryUrl: '${json['entryUrl'] ?? 'ws://192.168.1.10:18081/'}',
+        entryUrl: '${json['entryUrl'] ?? 'ws://192.168.1.10:18082/'}',
       path: '${json['path'] ?? '/wisp/'}',
       deviceToken: '${json['deviceToken'] ?? defaultDeviceToken}',
       loginUrl: '${json['loginUrl'] ?? defaultLoginUrl}',

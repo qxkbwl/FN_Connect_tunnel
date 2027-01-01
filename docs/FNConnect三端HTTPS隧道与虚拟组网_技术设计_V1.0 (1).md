@@ -1,5 +1,7 @@
 # FN Connect 三端 HTTPS 隧道与虚拟组网技术设计 V1.0
 
+> **历史设计稿说明（2027-01 更新）：** 本文保留 2026-12 的初始设计记录。自 **应用 1.0.4 / v1.2.4** 起，`18081` 仅绑定 NAS 本机用于首次设置/管理，不再作为对外隧道入口；对外网关端口由首次设置页选择并在 `0.0.0.0` 监听，飞牛应用改为 host 网络、无固定 `service_port`/桌面入口。当前架构与部署请以根 [`README.md`](../README.md)、[`ARCHITECTURE.md`](ARCHITECTURE.md)、[`DEPLOYMENT.md`](DEPLOYMENT.md) 与 [`FNOS_APP_INSTALL.md`](FNOS_APP_INSTALL.md) 为准（本文中 `0.0.0.0:18081` 对外监听与 Docker 端口映射描述已过时）。
+
 **日期：2026-12-22（北京时间）**  
 **状态：开发设计稿 / 待验证可行性关卡**  
 **范围：Android 客户端、Windows 客户端、Linux 服务端，且仅三个产品端。**

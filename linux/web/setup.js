@@ -3,6 +3,7 @@
 (function () {
   var form = document.getElementById('setup-form');
   var tokenInput = document.getElementById('token');
+  var gatewayPortInput = document.getElementById('gateway-port');
   var targetsInput = document.getElementById('targets');
   var tcpInput = document.getElementById('tcp-ports');
   var udpInput = document.getElementById('udp-ports');
@@ -11,6 +12,7 @@
   var errorBox = document.getElementById('error');
   var result = document.getElementById('result');
   var issued = document.getElementById('issued-token');
+  var issuedGatewayPort = document.getElementById('issued-gateway-port');
   var copyBtn = document.getElementById('copy-token');
   var openStatus = document.getElementById('open-status');
 
@@ -43,6 +45,7 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         token: tokenInput.value.trim(),
+        gatewayPort: gatewayPortInput.value.trim(),
         targets: targetsInput.value,
         tcpPorts: tcpInput.value,
         udpPorts: udpInput.value,
@@ -59,6 +62,9 @@
       form.hidden = true;
       result.hidden = false;
       issued.textContent = body.token;
+      if (issuedGatewayPort) {
+        issuedGatewayPort.textContent = body.gateway && body.gateway.port ? String(body.gateway.port) : '—';
+      }
       tokenInput.value = '';
       submitBtn.disabled = false;
       submitBtn.textContent = '完成首次设置并锁定';

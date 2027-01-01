@@ -9,7 +9,8 @@ const { loadConfig, parseListen, normalizePath, ConfigError } = require('../src/
 
 test('the example config loads with safe defaults', () => {
   const config = loadConfig(path.join(__dirname, '..', 'config', 'config.example.json'));
-  assert.deepEqual(config.listen, { host: '0.0.0.0', port: 18081 });
+  assert.deepEqual(config.listen, { host: '127.0.0.1', port: 18081 });
+  assert.deepEqual(config.gateway, { port: 0 });
   assert.equal(config.path, '/wisp/');
   assert.equal(config.authorization.required, true);
   assert.equal(config.authorization.deny_by_default, true);
@@ -27,6 +28,7 @@ test('device and policy fields are loaded from an explicit config', () => {
   try {
     fs.writeFileSync(file, JSON.stringify({
       listen: '0.0.0.0:18081',
+      gateway: { port: 18082 },
       path: '/wisp/',
       authorization: {
         required: true,
@@ -43,7 +45,10 @@ test('device and policy fields are loaded from an explicit config', () => {
     }));
 
     const config = loadConfig(file);
-    assert.deepEqual(config.listen, { host: '0.0.0.0', port: 18081 });
+    // Old configs that listened on 0.0.0.0:18081 are migrated to loopback-only
+    // management; the public tunnel must use the explicit gateway.port.
+    assert.deepEqual(config.listen, { host: '127.0.0.1', port: 18081 });
+    assert.deepEqual(config.gateway, { port: 18082 });
     assert.equal(config.path, '/wisp/');
     assert.equal(config.authorization.required, true);
     assert.deepEqual(config.authorization.devices, [
@@ -110,6 +115,38 @@ test('required authorization without devices enters first-run setup mode', () =>
     );
     // Case variations of the retired public token are rejected too.
     assert.throws(() => loadConfig(file), /must not use the public demo token/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('gateway.port is required for first-run setup and validated', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-tunnel-config-'));
+  const file = path.join(dir, 'config.json');
+  try {
+    const base = {
+      listen: '127.0.0.1:18081',
+      authorization: { required: true, devices: [{ device_id: 'dev-1', token: 'test-device-token' }] },
+      policy: { allowed_targets: [] },
+    };
+    // Existing tokens but no external port still require first-run setup.
+    fs.writeFileSync(file, JSON.stringify(base));
+    let cfg = loadConfig(file);
+    assert.equal(cfg.gateway.port, 0);
+    assert.equal(cfg.setupRequired, true);
+
+    fs.writeFileSync(file, JSON.stringify({ ...base, gateway: { port: 18082 } }));
+    cfg = loadConfig(file);
+    assert.equal(cfg.gateway.port, 18082);
+    assert.equal(cfg.setupRequired, false);
+
+    for (const bad of [80, 1023, 70000, 'abc', -1]) {
+      fs.writeFileSync(file, JSON.stringify({ ...base, gateway: { port: bad } }));
+      assert.throws(() => loadConfig(file), /gateway\.port/);
+    }
+    // The external tunnel port must never reuse the local management port.
+    fs.writeFileSync(file, JSON.stringify({ ...base, gateway: { port: 18081 } }));
+    assert.throws(() => loadConfig(file), /differ from the local management/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -142,13 +142,9 @@
 
         <div class="card tutorialCard" style="margin-top:0;">
           <p class="sectionTitle">第一步：部署网关并保持容器名</p>
-          <p><strong>网关 Docker 容器名必须保持为 <code>fn-tunnel-gateway</code></strong>，不要重命名容器，也不要修改 <code>docker-compose</code> 中的 <code>container_name</code>，否则登录后自动识别网关服务会失败。</p>
-          <p>先在飞牛中部署隧道网关服务。登录成功后客户端会自动打开飞牛 Docker 中的 <code>fn-tunnel-gateway</code> 容器，通过「快捷访问」获取网关入口地址并自动回填「网关连接」→「隧道入口」；获取到的 HTTPS 入口会自动转换为 <code>wss://</code>。</p>
-          <p>如需手工填写入口，获取规则是 Docker 容器 ID 后面加上 <code>-0</code>，再拼接设置的 FN ID 域名：
-            <code>wss://&lt;Docker 容器 ID&gt;-0.&lt;FN ID&gt;.5ddd.com</code>。
-            例如 Docker 容器 ID 是 <code>examplecontainer1234</code>，FN ID 是 <code>example-fn-id</code>，
-            入口地址就是 <code>wss://examplecontainer1234-0.example-fn-id.5ddd.com</code>，填写后会自动保存生效。</p>
-          <p class="hint">路径保持默认 <code>/wisp/</code> 即可。</p>
+          <p><strong>网关 Docker 容器名保持为 <code>fn-tunnel-gateway</code></strong>，不要重命名容器，也不要修改 <code>docker-compose</code> 中的 <code>container_name</code>（兼容旧版自动发现与运维脚本）。</p>
+          <p><strong>1.0.4 网关改为双监听：</strong><code>18081</code> 只在 NAS 本机用于首次设置/管理（经 NAS 本机或 SSH 隧道访问）；请在首次设置页填写「对外网关端口」（1024–65535，不能是 18081）与密钥/允许目标，设置后锁定。之后在「网关连接」→「隧道入口」手工填写对外端口入口，例如 <code>ws://&lt;NAS 地址&gt;:&lt;对外端口&gt;</code>（外网请填写经 FN Connect/反向代理映射并终止 TLS 的 <code>wss://</code> 入口）；路径保持默认 <code>/wisp/</code>。</p>
+          <p>1.0.4 不再声明固定 <code>service_port</code>，飞牛 Docker 中没有 18081「快捷访问」入口，登录后的自动发现不适用；旧版网关或你自行映射的 FN Connect 入口仍可按 <code>wss://&lt;Docker 容器 ID&gt;-0.&lt;FN ID&gt;.5ddd.com</code> 手工填写。</p>
         </div>
 
         <div class="card tutorialCard">
@@ -161,10 +157,9 @@
         </div>
 
         <div class="card tutorialCard">
-          <p class="sectionTitle">第三步：登录并自动获取网关地址</p>
-          <p>确认配置后，点击「FN Connect 登录」→「打开飞牛登录页」完成飞牛账号登录。登录成功后请勿关闭网页：客户端会自动打开飞牛 Docker、查找名为 <code>fn-tunnel-gateway</code> 的容器，通过「快捷访问」获取网关地址并自动保存到「网关连接」→「隧道入口」，随后访问入口站点保存 Cookie 并自动关闭登录窗口；客户端会自动连接网关并跳到「状态」页。</p>
-          <p>如果网关容器重建导致入口域名变化，<code>entryUrl</code> 会自动更新为新的地址，登录页地址保持不变。若登录后没有自动关闭，请在飞牛 Docker 中手动打开 <code>fn-tunnel-gateway</code> 的「快捷访问」入口；若仍找不到网关，请检查容器名是否被修改。</p>
-          <p>「状态」页的隧道网关连接状态会显示「已连接」即连接正常。若提示 403，请重新登录或核对登录状态与设备令牌。</p>
+          <p class="sectionTitle">第三步：确认网关入口并连接</p>
+          <p>先在「网关连接」→「隧道入口」确认/手工填写对外网关端口入口（1.0.4 必须手工填写；旧的 Docker 快捷访问 18081 自动发现不适用于 1.0.4）。如你仍使用旧版网关或 FN Connect 映射入口，可点击「FN Connect 登录」→「打开飞牛登录页」完成登录；客户端会尝试自动发现并保存入口、采集 Cookie，但 1.0.4 上可能无法发现，以手工填写为准。</p>
+          <p>连接前请核对「设备令牌」为首次设置页显示的密钥。隧道网关连接状态显示「已连接」即正常；若提示 403，请核对登录状态、入口地址与设备令牌（客户端不会回退到任何内置/公开令牌）。</p>
         </div>
 
         <div class="card tutorialCard">
@@ -201,10 +196,10 @@
         <div class="card">
           <p class="sectionTitle">隧道入口</p>
           <div class="row">
-            <input id="entryInput" class="textInput" type="url" placeholder="ws://192.168.1.10:18081" spellcheck="false" aria-label="Linux 服务入口地址" />
+            <input id="entryInput" class="textInput" type="url" placeholder="ws://192.168.1.10:18082" spellcheck="false" aria-label="Linux 服务入口地址" />
           </div>
           <div class="hint" id="entryMsg">修改后自动保存并立即生效。</div>
-          <p class="hint">登录飞牛后会自动识别并填写网关入口；路径 <code id="path">/wisp/</code></p>
+          <p class="hint">1.0.4 网关请手工填写首次设置页选择的对外网关端口入口（如 <code>ws://&lt;NAS 地址&gt;:18082</code>）；旧版网关或已映射的 FN Connect 入口可由登录后自动识别。路径 <code id="path">/wisp/</code></p>
         </div>
       </section>
 
@@ -302,7 +297,7 @@
             <span id="loginStatusPill" class="pill">—</span>
           </div>
           <p class="hint" id="loginStatusText">登录状态：尚未保存</p>
-          <p class="hint">登录成功后请勿关闭网页：客户端会自动打开飞牛 Docker 中的 <code>fn-tunnel-gateway</code> 容器（请勿修改容器名），通过「快捷访问」获取网关地址并自动保存到「网关连接」→「隧道入口」，访问入口站点保存登录 Cookie 后自动关闭网页。登录页地址保持不变。</p>
+          <p class="hint">旧版网关/FN Connect 映射入口：登录成功后客户端会尝试通过飞牛 Docker 的 <code>fn-tunnel-gateway</code> 容器获取网关地址并保存到「网关连接」→「隧道入口」，访问入口站点保存登录 Cookie 后自动关闭网页。1.0.4 网关没有 18081「快捷访问」入口，自动发现不适用，请在「网关连接」手工填写对外网关端口入口与设备密钥。</p>
           <div class="row">
             <button id="login" class="primary" type="button">打开飞牛登录页</button>
           </div>
@@ -411,7 +406,7 @@
       if (l.running) return {
         topText: '登录 登录窗口已打开', topTone: 'warn',
         pillText: '登录中', pillTone: 'warn',
-        statusText: '登录状态：登录窗口已打开，完成后会自动发现并保存网关地址',
+        statusText: '登录状态：登录窗口已打开，完成后会尝试自动发现网关地址（1.0.4 无 18081 快捷访问，可在「网关连接」手工填写对外端口入口）',
       };
       if (l.hasCookie) return {
         topText: '登录 已登录', topTone: 'ok',

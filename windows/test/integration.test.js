@@ -168,6 +168,7 @@ test('end-to-end: SOCKS5 UDP ASSOCIATE reaches a UDP echo server with intact dat
   const configPath = path.join(tmp, 'config.json');
   fs.writeFileSync(configPath, JSON.stringify({
     listen: '127.0.0.1:0',
+    gateway: { port: 18082 },
     authorization: { required: true, devices: [{ device_id: 'test-win', token: TOKEN }] },
     policy: {
       allowed_targets: [{ ip: '127.0.0.1', tcp_ports: [1], udp_ports: [echoPort] }],
@@ -180,10 +181,10 @@ test('end-to-end: SOCKS5 UDP ASSOCIATE reaches a UDP echo server with intact dat
   const { loadConfig } = require(path.join(linuxDir, 'config.js'));
   const { createLogger } = require(path.join(linuxDir, 'logger.js'));
   const { createGatewayServer } = require(path.join(linuxDir, 'server.js'));
-  const gwServer = createGatewayServer({
+  const { gatewayServer: gwServer } = createGatewayServer({
     config: loadConfig(configPath),
     logger: createLogger({ level: 'error', version: 'test' }),
-  }).server;
+  });
   const gwPort = await listen(gwServer);
 
   const log = new Logger('error');
@@ -224,6 +225,7 @@ test('end-to-end: UDP to a port outside the ACL is silently dropped', { skip: !h
   const configPath = path.join(tmp, 'config.json');
   fs.writeFileSync(configPath, JSON.stringify({
     listen: '127.0.0.1:0',
+    gateway: { port: 18082 },
     authorization: { required: true, devices: [{ device_id: 'test-win', token: TOKEN }] },
     policy: {
       allowed_targets: [{ ip: '127.0.0.1', tcp_ports: [1], udp_ports: [1] }],
@@ -236,10 +238,10 @@ test('end-to-end: UDP to a port outside the ACL is silently dropped', { skip: !h
   const { loadConfig } = require(path.join(linuxDir, 'config.js'));
   const { createLogger } = require(path.join(linuxDir, 'logger.js'));
   const { createGatewayServer } = require(path.join(linuxDir, 'server.js'));
-  const gwServer = createGatewayServer({
+  const { gatewayServer: gwServer } = createGatewayServer({
     config: loadConfig(configPath),
     logger: createLogger({ level: 'error', version: 'test' }),
-  }).server;
+  });
   const gwPort = await listen(gwServer);
 
   const log = new Logger('error');
@@ -273,6 +275,7 @@ test('end-to-end: SOCKS5 through client and gateway reaches a TCP echo server', 
   const configPath = path.join(tmp, 'config.json');
   fs.writeFileSync(configPath, JSON.stringify({
     listen: '127.0.0.1:0',
+    gateway: { port: 18082 },
     path: '/wisp/',
     authorization: { required: true, devices: [{ device_id: 'test-win', token: TOKEN }] },
     policy: {
@@ -289,7 +292,7 @@ test('end-to-end: SOCKS5 through client and gateway reaches a TCP echo server', 
 
   const gwConfig = loadConfig(configPath);
   const gwLogger = createLogger({ level: 'error', version: 'test' });
-  const { server: gwServer } = createGatewayServer({ config: gwConfig, logger: gwLogger });
+  const { gatewayServer: gwServer } = createGatewayServer({ config: gwConfig, logger: gwLogger });
   const gwPort = await listen(gwServer);
 
   const log = new Logger('error');
@@ -339,6 +342,7 @@ test('end-to-end: a multi-megabyte transfer survives credit backpressure', { ski
   const configPath = path.join(tmp, 'config.json');
   fs.writeFileSync(configPath, JSON.stringify({
     listen: '127.0.0.1:0',
+    gateway: { port: 18082 },
     path: '/wisp/',
     authorization: { required: true, devices: [{ device_id: 'test-win', token: TOKEN }] },
     policy: {
@@ -353,10 +357,10 @@ test('end-to-end: a multi-megabyte transfer survives credit backpressure', { ski
   const { createLogger } = require(path.join(linuxDir, 'logger.js'));
   const { createGatewayServer } = require(path.join(linuxDir, 'server.js'));
 
-  const gwServer = createGatewayServer({
+  const { gatewayServer: gwServer } = createGatewayServer({
     config: loadConfig(configPath),
     logger: createLogger({ level: 'error', version: 'test' }),
-  }).server;
+  });
   const gwPort = await listen(gwServer);
 
   const log = new Logger('error');
@@ -409,6 +413,7 @@ test('end-to-end: gateway denies a target outside the ACL', { skip: !haveLinux }
   const configPath = path.join(tmp, 'config.json');
   fs.writeFileSync(configPath, JSON.stringify({
     listen: '127.0.0.1:0',
+    gateway: { port: 18082 },
     authorization: { required: true, devices: [{ device_id: 'test-win', token: TOKEN }] },
     policy: {
       allowed_targets: [{ ip: '127.0.0.1', tcp_ports: [1] }], // deliberately not echoPort
@@ -423,7 +428,7 @@ test('end-to-end: gateway denies a target outside the ACL', { skip: !haveLinux }
   const { createGatewayServer } = require(path.join(linuxDir, 'server.js'));
 
   const gwConfig = loadConfig(configPath);
-  const { server: gwServer } = createGatewayServer({ config: gwConfig, logger: createLogger({ level: 'error', version: 'test' }) });
+  const { gatewayServer: gwServer } = createGatewayServer({ config: gwConfig, logger: createLogger({ level: 'error', version: 'test' }) });
   const gwPort = await listen(gwServer);
 
   const log = new Logger('error');

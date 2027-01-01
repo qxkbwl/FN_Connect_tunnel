@@ -55,17 +55,10 @@
 <body>
   <main>
     <h1>FN Tunnel Gateway</h1>
-    <p>This is the private tunnel entry point. Access is restricted to authorized devices.</p>
-    <p>The tunnel endpoint is <code>/wisp/</code>. Use the FN Connect client application to connect.</p>
+    <p>This local management page is only reachable on the NAS loopback interface or through an SSH tunnel. It is not a public tunnel endpoint.</p>
+    <p>The tunnel endpoint is <code>/wisp/</code> on the external gateway port shown below. Windows / Android clients connect to that external port, not to management port 18081.</p>
     <div class="status"><span class="dot" id="dot"></span><span id="label">checking gateway status...</span></div>
-    <p class="locked">Initial security setup is complete and locked. This page does not show or allow changing the device key or access policy. To change them, edit <code>config.json</code> over SSH and restart the app.</p>
-    <section id="bridge" hidden>
-      <h2>Device authorization</h2>
-      <p>Paste the device token issued by your administrator to authorize this computer. It is handed to the desktop client through the native bridge and stored with Windows DPAPI; this page never keeps it.</p>
-      <input id="bridge-token" type="text" style="-webkit-text-security: disc;" autocomplete="off" placeholder="device token">
-      <button id="bridge-send">Authorize this computer</button>
-      <p id="bridge-msg"></p>
-    </section>
+    <p class="locked">Initial security setup is complete and locked. This local management page does not show or allow changing the device key, external gateway port or access policy. To forget or change them, uninstall and reinstall the app. External tunnel port: <code>__GATEWAY_PORT__</code> (listen only via that port; local management port 18081 is not a tunnel endpoint).</p>
   </main>
   <script src="/index.js" defer></script>
 </body>

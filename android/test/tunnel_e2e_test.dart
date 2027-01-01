@@ -146,11 +146,18 @@ void main() {
         });
 
         // Gateway with a temporary config.
-        final gatewayPort = await _freePort();
+        // 1.0.4 uses two listeners: a loopback management port and the
+        // externally selected tunnel port. Both must be free before launch.
+        var managementPort = await _freePort();
+        var externalPort = await _freePort();
+        while (externalPort == managementPort) {
+          externalPort = await _freePort();
+        }
         const token = 'device-token-e2e';
         final configFile = File('${tempDir.path}/config.json');
         await configFile.writeAsString(jsonEncode({
-          'listen': '127.0.0.1:$gatewayPort',
+          'listen': '127.0.0.1:$managementPort',
+          'gateway': {'port': externalPort},
           'path': '/wisp/',
           'authorization': {
             'required': true,
@@ -188,7 +195,7 @@ void main() {
         await _waitFor(() async {
           try {
             final request = await httpClient
-                .getUrl(Uri.parse('http://127.0.0.1:$gatewayPort/healthz'));
+                .getUrl(Uri.parse('http://127.0.0.1:$managementPort/healthz'));
             final response = await request.close();
             await response.drain<void>();
             return response.statusCode == 200;
@@ -201,7 +208,7 @@ void main() {
 
         // Tunnel client.
         final tunnel = TunnelClient(
-          entryUrl: 'ws://127.0.0.1:$gatewayPort',
+          entryUrl: 'ws://127.0.0.1:$externalPort',
           path: '/wisp/',
           token: token,
         );

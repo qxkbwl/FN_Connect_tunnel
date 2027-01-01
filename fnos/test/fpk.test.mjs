@@ -34,7 +34,6 @@ const containerName = (() => {
 })();
 const composePath = join(APP_ROOT, 'app', 'docker', 'docker-compose.yaml');
 const composeText = readFileSync(composePath, 'utf8');
-const uiConfigPath = join(APP_ROOT, 'app', 'ui', 'config');
 const CMD_SCRIPTS = [
   'main',
   'install_init',
@@ -151,9 +150,6 @@ test('manifest describes an installable fnOS app for the existing gateway', () =
     'platform',
     'maintainer',
     'maintainer_url',
-    'desktop_uidir',
-    'desktop_applaunchname',
-    'service_port',
     'checkport',
     'ctl_stop',
   ]) {
@@ -164,11 +160,14 @@ test('manifest describes an installable fnOS app for the existing gateway', () =
   assert.match(manifest.version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
   assert.equal(manifest.source, 'thirdparty');
   assert.equal(manifest.platform, 'all');
-  assert.equal(manifest.service_port, '18081');
-  assert.equal(manifest.checkport, 'true');
+  // Two-listener design: 18081 is loopback-only management, the public port is
+  // chosen at first-run setup. There is no fixed host service port or remote
+  // desktop UI entry; checkport must be false and desktop registration omitted.
+  assert.equal(manifest.service_port, undefined);
+  assert.equal(manifest.checkport, 'false');
   assert.equal(manifest.ctl_stop, 'true');
-  assert.equal(manifest.desktop_uidir, 'ui');
-  assert.equal(manifest.desktop_applaunchname, `${manifest.appname}.main`);
+  assert.equal(manifest.desktop_uidir, undefined);
+  assert.equal(manifest.desktop_applaunchname, undefined);
   assert.match(manifest.maintainer_url, /^https:\/\//);
   // The fnOS app must never depend on a private image registry or wizard.
   assert.equal(manifest.install_dep_apps, undefined);
@@ -179,23 +178,21 @@ test('manifest describes an installable fnOS app for the existing gateway', () =
   assert.match(manifest.desc, /Windows 客户端 Release 下载页/);
   assert.match(manifest.desc, /Android App Release 下载页/);
   assert.equal((manifest.desc.match(/https:\/\/github\.com\/qxkbwl\/FN_Connect_tunnel\/releases\/tag\/v1\.1\.0/g) || []).length, 2);
-  assert.match(manifest.desc, /首次安全设置/);
+  assert.match(manifest.desc, /首次设置/);
   assert.match(manifest.desc, /默认拒绝全部内网目标/);
-  assert.match(manifest.desc, /勿将 18081 直接暴露到公网/);
+  assert.match(manifest.desc, /18081 仅绑定 NAS 本机/);
+  assert.match(manifest.desc, /对外网关端口/);
+  assert.match(manifest.desc, /卸载重装/);
+  assert.match(manifest.desc, /不要将 18081 直接暴露到公网/);
   assert.equal(manifest.desc.includes('fn-nogipq'), false, 'description must not contain the retired public demo token');
 });
 
-test('desktop entry uses the declared port and admin-only visibility', () => {
-  const ui = JSON.parse(readFileSync(uiConfigPath, 'utf8'));
-  const entry = ui['.url'][manifest.desktop_applaunchname];
-  assert.ok(entry, `app/ui/config must define ${manifest.desktop_applaunchname}`);
-  assert.equal(entry.icon, 'images/icon_{0}.png');
-  assert.equal(entry.type, 'iframe');
-  assert.equal(entry.protocol, 'http');
-  assert.equal(entry.port, manifest.service_port);
-  assert.equal(entry.url, '/');
-  assert.equal(entry.allUsers, false);
-  assert.equal(entry.control.accessPerm, 'readonly');
+test('app has no remote desktop entry because 18081 is local management only', () => {
+  assert.equal(existsSync(join(APP_ROOT, 'app', 'ui')), false, 'no LAN-accessible desktop UI entry may ship');
+  assert.equal(manifest.service_port, undefined);
+  assert.equal(manifest.desktop_uidir, undefined);
+  assert.equal(manifest.desktop_applaunchname, undefined);
+  assert.equal(manifest.checkport, 'false');
 });
 
 test('privilege and resource declarations are valid and minimal', () => {
@@ -218,7 +215,7 @@ test('privilege and resource declarations are valid and minimal', () => {
   assert.equal(resource['docker-project'].projects.length, 1, 'no unrelated resources');
 });
 
-test('compose keeps the original container identity, port and hardening', () => {
+test('compose keeps the original container identity, host-network listeners and hardening', () => {
   assert.match(composeText, new RegExp(`^\\s*container_name:\\s*${containerName}\\s*$`, 'm'));
   // Uses only the official multi-arch Node image; no unpublished registry image.
   assert.match(composeText, /^\s*image:\s*node:20-alpine\s*$/m);
@@ -227,7 +224,6 @@ test('compose keeps the original container identity, port and hardening', () => 
   assert.match(composeText, /^\s*-\s*ALL\s*$/m);
   assert.match(composeText, /no-new-privileges:true/);
   assert.match(composeText, /^\s*-\s*\/tmp\s*$/m);
-  assert.match(composeText, /^\s*-\s*"\$\{TRIM_SERVICE_PORT:-18081\}:18081\/tcp"\s*$/m);
   assert.match(composeText, /^\s*user:\s*"\$\{TRIM_UID:-1000\}:\$\{TRIM_GID:-1000\}"\s*$/m);
   assert.match(composeText, /"\$\{TRIM_APPDEST\}\/gateway:\/app:ro"/);
   assert.match(
@@ -237,18 +233,20 @@ test('compose keeps the original container identity, port and hardening', () => 
   assert.match(composeText, /command:\s*\["sh",\s*"\/app\/fnos-entrypoint\.sh"\]/);
   assert.match(composeText, /healthcheck:/);
   assert.match(composeText, /http:\/\/127\.0\.0\.1:18081\/healthz/);
-  // Network reuse (app-store review): attach to the system trim-default
-  // network as an external network; never create a custom bridge or subnet.
-  assert.match(composeText, /^    networks:\n      - trim-default$/m);
-  assert.match(composeText, /^networks:\n  trim-default:\n    external: true\n    name: trim-default\n?$/m);
+  // Two-listener design needs host networking: loopback-only management port
+  // 18081 plus a user-selected external tunnel port bound directly on the NAS.
+  // No Docker bridge, published-port mapping or custom subnet is declared.
+  assert.match(composeText, /^\s*network_mode:\s*host\s*$/m);
+  assert.doesNotMatch(composeText, /^\s*ports:\s*$/m, 'host networking must not declare port mappings');
+  assert.doesNotMatch(composeText, /^networks:/m, 'host networking must not declare any custom network');
+  assert.doesNotMatch(composeText, /trim-default/, 'host networking does not attach to trim-default');
   assert.doesNotMatch(composeText, /^\s*driver:\s*/m, 'must not declare a custom network driver');
   assert.doesNotMatch(composeText, /^\s*ipam:\s*$/m, 'must not declare custom IPAM/subnets');
   assert.doesNotMatch(composeText, /^\s*subnet:\s*/m, 'must not declare custom subnets');
-  assert.equal((composeText.match(/^networks:/gm) || []).length, 1, 'one top-level external network only');
-  // Hardening and least privilege: no host sockets, host networking or caps.
+  assert.equal((composeText.match(/^networks:/gm) || []).length, 0, 'no top-level network definitions');
+  // Hardening and least privilege: no host sockets or extra capabilities.
   assert.doesNotMatch(composeText, /docker\.sock/);
   assert.doesNotMatch(composeText, /privileged:\s*true/);
-  assert.doesNotMatch(composeText, /network_mode:\s*host/);
   assert.doesNotMatch(composeText, /cap_add:/);
 });
 
@@ -256,8 +254,6 @@ test('fnOS package icons have the required sizes and stay under 1 MB', () => {
   const expected = [
     [join(APP_ROOT, 'ICON.PNG'), 64, 64],
     [join(APP_ROOT, 'ICON_256.PNG'), 256, 256],
-    [join(APP_ROOT, 'app', 'ui', 'images', 'icon_64.png'), 64, 64],
-    [join(APP_ROOT, 'app', 'ui', 'images', 'icon_256.png'), 256, 256],
   ];
   for (const [path, width, height] of expected) {
     assert.ok(existsSync(path), `${path} must exist`);
@@ -340,7 +336,8 @@ test('staging copies the untouched gateway runtime and only the public config te
   const stagedExample = JSON.parse(readFileSync(join(gatewayDir, 'defaults', 'config.example.json'), 'utf8'));
   const linuxExample = JSON.parse(readFileSync(join(LINUX_DIR, 'config', 'config.example.json'), 'utf8'));
   assert.deepEqual(stagedExample, linuxExample);
-  assert.equal(stagedExample.listen, '0.0.0.0:18081');
+  assert.equal(stagedExample.listen, '127.0.0.1:18081');
+  assert.deepEqual(stagedExample.gateway, { port: 0 });
   assert.equal(stagedExample.path, '/wisp/');
   assert.equal(stagedExample.authorization.required, true);
   assert.equal(stagedExample.authorization.deny_by_default, true);
@@ -452,11 +449,15 @@ test('staged gateway runtime serves health, ready and landing endpoints', async 
     const setupHtml = await landing.text();
     assert.match(setupHtml, /首次安全设置/);
     assert.match(setupHtml, /默认不允许访问任何内网目标/);
+    assert.match(setupHtml, /对外网关端口/);
+    assert.match(setupHtml, /id="gateway-port"/);
+    const gatewayPort = await getFreePort();
     const setupResponse = await fetch(`http://127.0.0.1:${port}/api/setup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         token: 'fnos-test-private-token-2026-0001',
+        gatewayPort,
         targets: '192.168.50.0/24',
         tcpPorts: '443',
         udpPorts: '',
@@ -466,11 +467,19 @@ test('staged gateway runtime serves health, ready and landing endpoints', async 
     const setupBody = await setupResponse.json();
     assert.equal(setupBody.ok, true);
     assert.equal(setupBody.token, 'fnos-test-private-token-2026-0001');
+    assert.deepEqual(setupBody.gateway, { host: '0.0.0.0', port: gatewayPort });
     const readyAfter = await fetch(`http://127.0.0.1:${port}/readyz`);
     assert.deepEqual(await readyAfter.json(), { status: 'ready' });
     const locked = await (await fetch(`http://127.0.0.1:${port}/`)).text();
     assert.match(locked, /Initial security setup is complete and locked/);
+    assert.match(locked, new RegExp(`External tunnel port: <code>${gatewayPort}</code>`));
+    // The external listener is live and only serves tunnel upgrades; it must
+    // not expose management endpoints.
+    const external = await fetch(`http://127.0.0.1:${gatewayPort}/healthz`);
+    assert.equal(external.status, 404);
     const saved = JSON.parse(readFileSync(configPath, 'utf8'));
+    assert.equal(saved.listen, `127.0.0.1:${port}`);
+    assert.deepEqual(saved.gateway, { port: gatewayPort });
     assert.equal(saved.authorization.devices[0].token, 'fnos-test-private-token-2026-0001');
     assert.deepEqual(saved.policy.allowed_targets, [
       { cidr: '192.168.50.0/24', tcp_ports: [443], udp_ports: [] },
@@ -606,6 +615,33 @@ test('upgrade lifecycle hooks leave existing user config.json untouched', (t) =>
   }
 });
 
+test('uninstall hooks remove persisted config so a reinstall starts at first-run setup', (t) => {
+  if (!bashAvailable()) {
+    t.skip('bash is not available on this machine');
+    return;
+  }
+  const temp = mkdtempSync(join(tmpdir(), 'fnos-uninstall-'));
+  try {
+    const shareDir = join(temp, 'config-share');
+    mkdirSync(shareDir, { recursive: true });
+    const configPath = join(shareDir, 'config.json');
+    writeFileSync(configPath, '{"setup":{"completed":true}}\n', 'utf8');
+    writeFileSync(join(shareDir, 'unrelated.txt'), 'keep me\n', 'utf8');
+    const vars = {
+      TRIM_APPNAME: manifest.appname,
+      TRIM_DATA_SHARE_PATHS: bashPath(shareDir),
+    };
+    for (const script of ['uninstall_init', 'uninstall_callback']) {
+      const result = runBash(bashPath(join(APP_ROOT, 'cmd', script)), { vars, timeout: 15000 });
+      assert.equal(result.status, 0, `${script}: ${result.stderr}`);
+      assert.equal(existsSync(configPath), false, `${script} must remove persisted config.json`);
+      assert.equal(readFileSync(join(shareDir, 'unrelated.txt'), 'utf8'), 'keep me\n');
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test('entrypoint refuses invalid JSON with a readable error', (t) => {
   if (!bashAvailable()) {
     t.skip('bash is not available on this machine');
@@ -700,7 +736,8 @@ test('fnpack builds an .fpk that contains the gateway, UI and lifecycle scripts'
   const packedManifest = run('tar', ['-xOf', artifact, 'manifest']).stdout;
   assert.match(packedManifest, new RegExp(`^appname\\s*=\\s*${manifest.appname}$`, 'm'));
   assert.match(packedManifest, new RegExp(`^version\\s*=\\s*${manifest.version.replace(/\./g, '\\.')}$`, 'm'));
-  assert.match(packedManifest, /^service_port\s*=\s*18081$/m);
+  assert.doesNotMatch(packedManifest, /^service_port\s*=/m, 'no fixed host service_port: external port is chosen at setup');
+  assert.match(packedManifest, /^checkport\s*=\s*false$/m);
   assert.match(packedManifest, /^platform\s*=\s*all$/m);
 
   const temp = mkdtempSync(join(tmpdir(), 'fnos-fpk-'));
@@ -711,11 +748,11 @@ test('fnpack builds an .fpk that contains the gateway, UI and lifecycle scripts'
     assert.equal(run('tar', ['-xzf', join(temp, 'app.tgz'), '-C', appExtract]).status, 0);
     for (const required of [
       'docker/docker-compose.yaml',
-      'ui/config',
-      'ui/images/icon_64.png',
-      'ui/images/icon_256.png',
       'gateway/src/server.js',
       'gateway/web/index.html',
+      'gateway/web/index.js',
+      'gateway/web/setup.html',
+      'gateway/web/setup.js',
       'gateway/package.json',
       'gateway/package-lock.json',
       'gateway/node_modules/ws/package.json',
@@ -726,6 +763,7 @@ test('fnpack builds an .fpk that contains the gateway, UI and lifecycle scripts'
     ]) {
       assert.ok(existsSync(join(appExtract, required)), `app.tgz must contain ${required}`);
     }
+    assert.equal(existsSync(join(appExtract, 'ui')), false, 'no remote desktop entry may be packaged');
     assert.ok(!existsSync(join(appExtract, 'gateway', 'config.json')), 'no private config in package');
     assert.ok(existsSync(join(appExtract, 'gateway', 'config')), 'gateway/config mount point dir must be packaged');
     assert.deepEqual(
@@ -737,6 +775,8 @@ test('fnpack builds an .fpk that contains the gateway, UI and lifecycle scripts'
     assert.ok(!existsSync(join(temp, 'cmd', '.DS_Store')), 'no macOS metadata in cmd');
     const packedCompose = readFileSync(join(appExtract, 'docker', 'docker-compose.yaml'), 'utf8');
     assert.match(packedCompose, new RegExp(`container_name:\\s*${containerName}`));
+    assert.match(packedCompose, /^\s*network_mode:\s*host\s*$/m);
+    assert.doesNotMatch(packedCompose, /^\s*ports:\s*$/m);
     const packedEntry = readFileSync(join(appExtract, 'gateway', 'fnos-entrypoint.sh'), 'utf8');
     assert.match(packedEntry, /FN_APP_DIR:-\/app/);
     assert.match(packedEntry, /exec node "\$APP_DIR\/src\/server\.js" --config "\$CONFIG_FILE"/);

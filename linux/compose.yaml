@@ -2,11 +2,16 @@ services:
   gateway:
     build: .
     image: fn-tunnel-gateway:0.1.0
-    # Keep this exact name: Windows/Android login clients auto-discover it.
+    # Keep this exact name for compatibility with older clients and the fnOS
+    # app/container conventions; 1.0.4 clients use a manually entered external
+    # gateway port rather than Docker quick-access auto-discovery.
     container_name: fn-tunnel-gateway
-    ports:
-      # Bind to the NAS LAN address in production, e.g. NAS_LAN_IP=192.168.1.10.
-      - "${NAS_LAN_IP:-127.0.0.1}:18081:18081/tcp"
+    # Host networking is required by the two-listener design: the management
+    # page binds only to 127.0.0.1:18081, while the external tunnel port is
+    # selected during first-run setup and must bind directly on the host.
+    # Compose-created bridge networks cannot publish a port chosen at runtime,
+    # and a published port cannot target the container's loopback interface.
+    network_mode: host
     volumes:
       # Writable so the first-run setup page can persist the private device key
       # and explicit allow-list. The container itself is still read-only.

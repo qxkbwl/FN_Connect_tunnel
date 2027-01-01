@@ -12,6 +12,9 @@ class ConfigError extends Error {
 
 const LOG_LEVELS = new Set(['debug', 'info', 'warn', 'error']);
 const MIN_TOKEN_LENGTH = 16;
+const DEFAULT_MANAGEMENT_HOST = '127.0.0.1';
+const DEFAULT_MANAGEMENT_PORT = 18081;
+const MIN_GATEWAY_PORT = 1024;
 // Only the SHA-256 of the retired public demo token is kept, so the literal
 // value never ships in the gateway package or logs. Case/whitespace variants
 // are rejected as well.
@@ -21,6 +24,25 @@ function isRetiredDemoToken(token) {
   const normalized = String(token ?? '').trim().toLowerCase();
   if (!normalized) return false;
   return crypto.createHash('sha256').update(normalized).digest('hex') === RETIRED_DEMO_TOKEN_SHA256;
+}
+
+function isLoopbackHost(host) {
+  const normalized = String(host ?? '').trim().toLowerCase();
+  return normalized === '127.0.0.1' || normalized === '::1' || normalized === 'localhost';
+}
+
+function parseGatewayPort(value) {
+  if (value === undefined || value === null || value === '') return 0;
+  const raw = typeof value === 'object' ? value.port : value;
+  if (raw === undefined || raw === null || raw === '') return 0;
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new ConfigError(`gateway.port invalid: ${raw}`);
+  }
+  if (port !== 0 && port < MIN_GATEWAY_PORT) {
+    throw new ConfigError(`gateway.port must be ${MIN_GATEWAY_PORT}-65535 (or 0 when unset)`);
+  }
+  return port;
 }
 
 function parseListen(value) {
@@ -116,10 +138,22 @@ function loadConfig(filePath) {
 
   const required = authorization.required !== false;
   const devices = normalizeDevices(authorization);
-  // Required auth with no devices is the first-run setup state: the HTTP setup
-  // page is served, /readyz reports setup_required and every tunnel upgrade is
-  // rejected until an administrator sets a private token through the page.
-  const setupRequired = required && devices.length === 0;
+  // The management page is always loopback-only. Old configs that used
+  // 0.0.0.0:18081 for the combined listener are migrated to the loopback
+  // management address; the public tunnel now uses gateway.port.
+  const rawListen = parseListen(raw.listen);
+  const listen = {
+    host: isLoopbackHost(rawListen.host) ? rawListen.host : DEFAULT_MANAGEMENT_HOST,
+    port: rawListen.port,
+  };
+  const gatewayPort = parseGatewayPort(raw.gateway);
+  if (gatewayPort !== 0 && gatewayPort === listen.port) {
+    throw new ConfigError('gateway.port must differ from the local management listen.port');
+  }
+  // Required auth with no devices, or without an external gateway port, is the
+  // first-run setup state: the local management page is served, /readyz reports
+  // setup_required and no external tunnel listener exists until setup completes.
+  const setupRequired = required && (devices.length === 0 || gatewayPort === 0);
 
   const limits = {
     max_streams_per_device: positiveInt(
@@ -165,7 +199,8 @@ function loadConfig(filePath) {
 
   return {
     setupRequired,
-    listen: parseListen(raw.listen),
+    listen,
+    gateway: { port: gatewayPort },
     path: normalizePath(raw.path),
     authorization: {
       required,
@@ -191,4 +226,9 @@ module.exports = {
   ConfigError,
   MIN_TOKEN_LENGTH,
   isRetiredDemoToken,
+  isLoopbackHost,
+  parseGatewayPort,
+  MIN_GATEWAY_PORT,
+  DEFAULT_MANAGEMENT_HOST,
+  DEFAULT_MANAGEMENT_PORT,
 };

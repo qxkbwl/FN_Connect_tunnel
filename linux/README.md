@@ -12,26 +12,96 @@ The wire protocol is specified in [`../docs/PROTOCOL.md`](../docs/PROTOCOL.md)
 
 - Node.js >= 20 (the container uses `node:20-alpine`)
 - One runtime dependency: [`ws`](https://www.npmjs.com/package/ws) 8.x
+- Two host listeners: `127.0.0.1:18081` (management/HTTP) and a free
+  externally reachable port chosen during first-run setup (1024–65535,
+  for example `18082`)
 
 ## Layout
 
 ```
 linux/
   src/
-    server.js     HTTP entry, first-run security setup API + process wiring
+    server.js     dual listener: loopback management HTTP + external tunnel WS
     wsHandler.js  WebSocket upgrade, auth, streams, TCP bridging, backpressure
     protocol.js   message encode/decode
     acl.js        target allow-list and unsafe-address filtering
     config.js     config loading, token validation and defaults
     logger.js     structured JSON logging
-  web/setup.html, web/setup.js  first-run security setup page (only before setup)
-  web/index.html, web/index.js  locked status/landing page (no secret settings)
+  web/setup.html, web/setup.js  first-run setup page (served on loopback only)
+  web/index.html, web/index.js  locked local status page (no secret settings)
   config/config.example.json  tracked safe template; copy to config.json locally
   config/config.json          private runtime config (gitignored, not in image)
   test/            node:test unit/integration tests
   Dockerfile
   compose.yaml
 ```
+
+## Two-listener architecture
+
+The gateway deliberately runs two independent HTTP servers:
+
+| Listener | Bind address | Purpose |
+| --- | --- | --- |
+| Management | `127.0.0.1:18081` (fixed) | First-run setup page/API and local status (`/`, `/readyz`, `/healthz`). Loopback only; **never serves tunnel WebSockets** (upgrades return 404). |
+| External gateway | `0.0.0.0:<gateway.port>` (chosen in first-run setup) | Only `/wisp/` WebSocket upgrades for Windows/Android clients. Other HTTP paths return 404; it exposes no setup API, page or health endpoint. |
+
+`18081` is therefore not a tunnel endpoint and is not reachable from other
+LAN hosts. The externally reachable port is selected exactly once in the setup
+page; it can never reuse the local management port. The setup page values are:
+
+1. a private device key (>=16 chars; leave blank to auto-generate a random
+   32-byte key, or click the generate button); public demo values are rejected;
+2. the **external gateway port** (1024–65535, must be free, must not be
+   `18081` and must differ from the management port);
+3. explicitly allowed target ranges (IP/CIDR) and TCP/UDP ports (`80,443` or
+   `all`; blank = deny that protocol). Leaving both blank denies all internal
+   targets; `0.0.0.0/0` and `::/0` are rejected.
+
+After a successful submit the key is shown only once, is written to
+`config.json` (mode `0600`) together with the explicit allow-list,
+`gateway.port` and `setup.completed=true`, the external listener binds
+immediately, and the web page is **locked** (later `POST /api/setup` returns
+`409 already_setup`). Invalid input or an occupied external port leaves the
+config untouched, so another port can be tried.
+
+For the fnOS app, forgetting or changing the key/external port is supported
+only by **uninstalling and reinstalling the app** (its uninstall hook removes
+`config.json` so installation returns to the setup page). For a standalone
+`linux/` deployment, stop the gateway and remove `config/config.json` (back it
+up first) to return to first-run setup.
+
+### Reaching the loopback management page
+
+On the NAS/server itself open `http://127.0.0.1:18081/` directly. From another
+computer use an SSH tunnel. Standard `ssh -L` works when sshd permits
+forwarding:
+
+```sh
+ssh -L 18081:127.0.0.1:18081 <user>@<nas-host>
+# then open http://127.0.0.1:18081/
+```
+
+fnOS ships `/etc/ssh/sshd_config.d/trim_sshd.conf` with
+`AllowTcpForwarding no`, so `ssh -L` is rejected there. The tracked helper
+[`tools/ssh-management-tunnel.mjs`](../tools/ssh-management-tunnel.mjs) keeps
+`18081` loopback-only while tunnelling through an SSH exec channel
+(`ssh -T <target> "nc 127.0.0.1 18081"`); it does not change sshd settings:
+
+```sh
+node tools/ssh-management-tunnel.mjs --ssh my-nas --local-port 18081
+# then open http://127.0.0.1:18081/ while the helper keeps running
+```
+
+`my-nas` is any SSH config alias or `user@host` destination. The local
+listener is bound to `127.0.0.1` only. Key-based SSH authentication
+is recommended because a browser may open more than one SSH session. On the
+fnOS target `nc` is available by default; on another Linux host either use
+standard `ssh -L` if allowed or make sure netcat is installed.
+
+The 16 KiB request body limit and JSON/origin checks apply to
+`POST /api/setup`. Only a loopback/SSH-tunnelled administrator can open the
+setup page, and the page itself explains the SSH command with the actual
+configured management address.
 
 ## Configure and first-run security setup
 
@@ -43,44 +113,25 @@ tracked template:
 cp config/config.example.json config/config.json
 ```
 
-The template ships with `authorization.devices=[]` and `policy.allowed_targets=[]`:
-there is **no default token** and **no network target is allowed** until an
-administrator completes first-run setup. Old public demo tokens are rejected by
-the config loader; device tokens must be at least 16 characters.
+The template ships with `listen: "127.0.0.1:18081"`, `gateway.port: 0`,
+`authorization.devices=[]` and `policy.allowed_targets=[]`: there is **no
+default token**, **no external listener** and **no network target allowed**
+until an administrator completes first-run setup. Old public demo tokens are
+rejected by the config loader; device tokens must be at least 16 characters.
 
-Start the gateway and open `http://<NAS LAN IP>:18081/` in a browser. The
-first-run setup page lets you:
+Start the gateway and reach the loopback management page as described above
+(directly on the host or through an SSH tunnel). Complete the setup form once.
+Do not open the external port before setup finishes; choose a strong key, an
+unused external port, and only the target ranges/ports you really need.
 
-1. set a private device key (>=16 chars; leave blank to auto-generate a random
-   32-byte key, or click the generate button), or supply your own strong random
-   key; public demo values are rejected;
-2. explicitly list the allowed target ranges (IP/CIDR) and TCP/UDP ports
-   (`80,443` or `all`; blank = deny that protocol). Leaving both blank denies
-   all internal targets; `0.0.0.0/0` and `::/0` are rejected;
-3. submit once. The key is shown only this once, is written to `config.json`
-   (mode `0600`) together with the explicit allow-list and `setup.completed=true`,
-   takes effect immediately without a restart, and the web page is **locked**
-   (no key/ACL settings are shown again; later `POST /api/setup` returns
-   `409 already_setup`).
-
-The setup page also warns that gateway port `18081` must be opened/mapped only
-through FN Connect / a controlled firewall path and must not be exposed
-directly to the internet; do not open the port before first setup completes.
-To change the key/ACL later, edit `config/config.json` as root over SSH and
-restart the gateway (or back up and remove `config.json` to re-enter setup).
-
-The template `listen` remains `0.0.0.0:18081` because Docker port mapping needs
-the in-container listener; host exposure is controlled by Compose
-(`${NAS_LAN_IP:-127.0.0.1}:18081`). For a standalone reverse-proxy deployment
-you may set `listen` to `127.0.0.1:18081` to limit the listening address.
-
-Key fields:
+### Key fields
 
 | Field | Meaning |
 | --- | --- |
-| `listen` | `"host:port"` (default `0.0.0.0:18081`) |
-| `path` | WebSocket path (default `/wisp/`) |
-| `authorization.required` | Require a device token on upgrade (empty devices = first-run setup required) |
+| `listen` | `"host:port"` for the local management HTTP server; default `127.0.0.1:18081`. Non-loopback values in old configs are migrated to `127.0.0.1`. |
+| `gateway.port` | External tunnel port (`0` = not set/first-run setup required; otherwise 1024–65535, must differ from `listen.port`). Bound on `0.0.0.0` once set. |
+| `path` | WebSocket path (default `/wisp/`) on the external listener |
+| `authorization.required` | Require a device token on upgrade |
 | `authorization.devices[]` | `{ device_id, token }`; empty in the template; each token >= 16 chars, retired public demo token rejected |
 | `policy.allowed_targets[]` | `{ ip | cidr, tcp_ports: [..] | "all", udp_ports: [..] | "all" }`; empty by default = deny every target (omitted ports = none) |
 | `policy.allow_unsafe_targets` | Opt-in to loopback/link-local/metadata (default `false`) |
@@ -91,16 +142,24 @@ Key fields:
 | `logging.level` | `debug`, `info`, `warn`, `error` |
 
 Tokens are read from `?token=<deviceToken>` on the upgrade URL or from an
-`Authorization: Bearer <token>` header. They are never logged. Existing configs
-with valid private tokens (not the retired public value) keep working and are
-treated as already initialized; those users see the locked status page instead
-of first-run setup.
+`Authorization: Bearer <token>` header. They are never logged.
 
-First-run state: `/readyz` returns `503 {"status":"setup_required"}`, `/` serves
-the setup page and every WebSocket upgrade is rejected (no device tokens exist).
-Once setup completes (or when an existing config already has valid private
-tokens), `/readyz` returns `{"status":"ready"}` and `/` serves the locked status
-page.
+### State and upgrade behavior
+
+- First-run state: `/readyz` returns `503 {"status":"setup_required"}`, `/`
+  serves the setup page, the external listener is not bound at all and every
+  WebSocket upgrade is rejected. A config with devices but no `gateway.port`
+  (for example from 1.0.3) is also treated as first-run setup so the external
+  port can be chosen; completing setup replaces the device token/ACL with the
+  values from the form.
+- After setup: `/readyz` returns `{"status":"ready"}` only when the external
+  listener is actually listening; otherwise it returns
+  `503 {"status":"gateway_unavailable"}`. `/` serves the locked local status
+  page showing the chosen external port.
+- Existing configs that already contain a valid private device token, an
+  external port and allowed targets load as already initialized. Old configs
+  whose `listen` was `0.0.0.0:18081` are migrated to `127.0.0.1:18081`; the old
+  public combined listener is no longer used.
 
 ### Access control
 
@@ -131,22 +190,34 @@ npm install
 node src/server.js --config config/config.json
 ```
 
-Endpoints:
+Management endpoints (loopback `listen` only):
 
 - `GET /` - first-run setup page when uninitialized; locked status page otherwise
 - `GET /setup.js`, `GET /index.js` - static page scripts (CSP `script-src 'self'`)
-- `POST /api/setup` - one-time first-run setup (JSON: `token`, `targets`,
-  `tcpPorts`, `udpPorts`); `409 already_setup` after completion
+- `POST /api/setup` - one-time first-run setup (JSON: `token`, `gatewayPort`,
+  `targets`, `tcpPorts`, `udpPorts`); `409 already_setup` after completion
 - `GET /healthz` - `{"status":"ok"}`
-- `GET /readyz` - `{"status":"ready"}`; `503 {"status":"setup_required"}` before setup
+- `GET /readyz` - `{"status":"ready"}`; `503 {"status":"setup_required"}` or
+  `503 {"status":"gateway_unavailable"}` as described above
+- WebSocket upgrades on the management port are always rejected with 404.
+
+External gateway listener (`0.0.0.0:<gateway.port>`, only after setup):
+
 - `GET /wisp/` - WebSocket upgrade (after auth, device authorization and origin checks)
+- any other request - `404 not found` (no management page, setup API or health endpoint).
 
 ## Test
 
 ```sh
 cd linux
 npm install
-npm test        # node --test (51 tests)
+npm test        # node --test (53 tests)
+```
+
+Additional management-tunnel helper tests run from the repository root:
+
+```sh
+node --test tests/ssh-management-tunnel.test.mjs
 ```
 
 ## Docker
@@ -154,31 +225,45 @@ npm test        # node --test (51 tests)
 ```sh
 cd linux
 cp config/config.example.json config/config.json
-# make ./config writable by container node user (UID 1000), then:
-NAS_LAN_IP=192.168.1.10 docker compose up -d --build
+# make ./config writable by the container node user (UID 1000), then:
+docker compose up -d --build
 ```
 
-`compose.yaml` runs the container read-only with a tmpfs `/tmp`, `cap_drop: ALL`
-and `no-new-privileges`. The host's `./config` is mounted read-write into
-`/app/config` because first-run setup must persist the private key and
-allow-list; make `./config` writable by the container `node` user (UID 1000).
-The image contains only `config.example.json` and never a real key. No
-privileged mode, Docker socket or host networking is used. After setup,
-`config/config.json` is written with mode `0600`.
+`compose.yaml` uses `network_mode: host` because the two-listener design cannot
+be expressed with fixed published ports: management must bind only to the
+host's `127.0.0.1:18081`, while the external port is chosen at first-run setup
+and must bind directly on the host. Host mode does not create a Compose bridge
+or subnet and does not publish a fixed service port. The container still runs
+read-only with a tmpfs `/tmp`, `cap_drop: ALL`, `no-new-privileges` and a
+non-root user (no privileged mode, no Docker socket).
 
-The Compose port mapping binds `${NAS_LAN_IP:-127.0.0.1}:18081`; do not expose
-`18081` directly to the internet. After first setup, edit `config/config.json`
-as root over SSH and restart the container to change keys/targets.
+The host's `./config` is mounted read-write into `/app/config` because first-run
+setup must persist the private key, external port and allow-list; make
+`./config` writable by the container `node` user (UID 1000). The image contains
+only `config.example.json` and never a real key. After setup,
+`config/config.json` is written with mode `0600`. Ensure ports `18081`
+(loopback) and your chosen external port are free on the host, and open/map
+only the external port for clients.
+
+For a standalone `linux/` deployment, reset by stopping the container and
+removing `config/config.json` (back it up first) before restarting; the setup
+page is then served again. For the fnOS app, uninstall/reinstall is the
+supported reset.
 
 ## Notes and limits
 
 - TLS is expected to terminate at the FN Connect / reverse-proxy entry in
-  front of this service; direct plaintext exposure to the internet is not
-  supported.
-- Do not expose port `18081` directly to the public internet. The setup page
-  displays an explicit risk warning; keep the host port reachable only via
-  FN Connect quick access / controlled firewall rules, and complete first-run
-  setup before opening it.
+  front of this service; direct plaintext exposure of the external gateway
+  port to the internet is not supported. The external gateway listener itself
+  speaks plain HTTP/WS and must be placed behind TLS termination if exposed
+  beyond a trusted LAN.
+- Do not expose management port `18081` directly; it is loopback-only and only
+  meant for local/SSH-tunnelled administration. Use the setup page through the
+  SSH helper or on the NAS itself.
+- The external gateway port is reachable from any interface on the host; it is
+  protected by device-token authentication and the explicit ACL, but should
+  also be restricted to trusted networks or FN Connect/reverse-proxy mappings.
+  Do not open the external port before first-run setup completes.
 - UDP is supported as associations (`OPEN` with `transport=1`): every datagram
   carries a SOCKS5-style address header and is checked against `udp_ports`
   per target. Replies are accepted only from a source the client sent to, so

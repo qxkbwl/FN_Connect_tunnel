@@ -170,7 +170,7 @@ void main() {
     final entryField = find.byWidgetPredicate(
       (widget) =>
           widget is TextField &&
-          widget.controller?.text == 'ws://192.168.1.10:18081',
+      widget.controller?.text == 'ws://192.168.1.10:18082',
     );
     expect(entryField, findsOneWidget);
     await tester.enterText(entryField, 'wss://disposed-save.example.com');

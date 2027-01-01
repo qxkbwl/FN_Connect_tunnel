@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const WebSocket = require('ws');
@@ -19,7 +20,8 @@ function makeConfig(overrides = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-tunnel-setup-'));
   const configPath = path.join(dir, 'config.json');
   const raw = {
-    listen: '127.0.0.1:0',
+    listen: '127.0.0.1:18081',
+    gateway: { port: 0 },
     path: '/wisp/',
     authorization: { required: true, deny_by_default: true, devices: [] },
     policy: {
@@ -37,9 +39,20 @@ function makeConfig(overrides = {}) {
   return { dir, configPath, raw };
 }
 
+function getFreePort(host = '127.0.0.1') {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once('error', reject);
+    probe.listen(0, host, () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
 async function startServer(configPath) {
   const config = loadConfig(configPath);
-  const { server, acl } = createGatewayServer({
+  const { server, gatewayServer, listenGateway, closeGateway, acl } = createGatewayServer({
     config,
     logger: createLogger({ level: 'error', version: 'test' }),
     configPath,
@@ -48,9 +61,12 @@ async function startServer(configPath) {
   const port = server.address().port;
   return {
     port,
+    gatewayServer,
+    listenGateway,
     acl,
     async close() {
       await new Promise((resolve) => server.close(resolve));
+      await closeGateway();
       fs.rmSync(path.dirname(configPath), { recursive: true, force: true });
     },
   };
@@ -86,14 +102,14 @@ function wsAttempt(port, token) {
       resolve({ outcome: 'http', status: res.statusCode });
     });
     ws.once('error', (err) => {
-      if (/Unexpected server response|403/.test(err.message)) return;
+      if (/Unexpected server response|403|404/.test(err.message)) return;
       clearTimeout(timer);
       resolve({ outcome: 'error', message: err.message });
     });
   });
 }
 
-test('first-run setup page is served when no private token is configured', async () => {
+test('first-run setup page is served on the local management listener when unconfigured', async () => {
   const { configPath } = makeConfig();
   const srv = await startServer(configPath);
   try {
@@ -106,10 +122,14 @@ test('first-run setup page is served when no private token is configured', async
     assert.match(html, /至少 16 位/);
     assert.match(html, /随机生成/);
     assert.match(html, /默认不允许访问任何内网目标/);
-    assert.match(html, /不要将 <code>0<\/code> 直接暴露到公网/);
+    assert.match(html, /管理地址 <code>127\.0\.0\.1:18081<\/code>/);
+    assert.match(html, /对外网关端口/);
+    assert.match(html, /id="gateway-port"/);
+    assert.match(html, /不能是 <code>18081<\/code>|不能是 __LISTEN_PORT__|不能是 18081/);
+    assert.match(html, /卸载并重新安装应用/);
     assert.match(html, /<script src="\/setup\.js"/);
-    assert.equal(html.includes('__LISTEN_PORT__'), false, 'port placeholder must be rendered');
-    assert.match(html, /网关入口端口为 <code>0<\/code>/);
+    assert.equal(html.includes('__LISTEN_PORT__'), false, 'management port placeholder must be rendered');
+    assert.equal(html.includes('__MANAGEMENT_ADDR__'), false, 'management address placeholder must be rendered');
 
     const status = await fetch(`http://127.0.0.1:${srv.port}/readyz`);
     assert.equal(status.status, 503);
@@ -121,28 +141,38 @@ test('first-run setup page is served when no private token is configured', async
     assert.match(js.headers.get('content-type') || '', /javascript/);
     const notPost = await fetch(`http://127.0.0.1:${srv.port}/api/setup`);
     assert.equal(notPost.status, 405);
+    assert.equal(srv.gatewayServer.listening, false, 'no external gateway listener may exist before setup');
+    // Even a valid token cannot open the tunnel through the loopback management port.
+    const onManagement = await wsAttempt(srv.port, PRIVATE_TOKEN);
+    assert.equal(onManagement.outcome, 'http');
+    assert.equal(onManagement.status, 404);
   } finally {
     await srv.close();
   }
 });
 
 test('setup API rejects public demo/short tokens and invalid/unbounded targets without modifying config', async () => {
-  const { configPath, raw } = makeConfig();
+  const { configPath } = makeConfig();
   const before = fs.readFileSync(configPath, 'utf8');
   const srv = await startServer(configPath);
   try {
+    const freePort = await getFreePort();
     const cases = [
-      [{ token: DEMO_TOKEN }, /公开示例令牌/],
-      [{ token: DEMO_TOKEN.toUpperCase() }, /公开示例令牌/],
-      [{ token: 'short-token' }, /16/],
-      [{ token: 'has space in token 1234' }, /空白|可见 ASCII/],
-      [{ token: 'valid-private-token-1234', targets: '0.0.0.0/0', tcpPorts: '80' }, /默认路由/],
-      [{ token: 'valid-private-token-1234', targets: '::/0', tcpPorts: 'all' }, /默认路由/],
-      [{ token: 'valid-private-token-1234', targets: 'not-a-cidr', tcpPorts: '80' }, /无效/],
-      [{ token: 'valid-private-token-1234', targets: '192.168.1.0/24' }, /至少需要填写/],
-      [{ token: 'valid-private-token-1234', tcpPorts: '80' }, /目标网段/],
-      [{ token: 'valid-private-token-1234', targets: '192.168.1.0/24', tcpPorts: '70000' }, /超出范围/],
-      [{ token: 'valid-private-token-1234', targets: '192.168.1.0/24', tcpPorts: 'abc' }, /无效/],
+      [{ token: DEMO_TOKEN, gatewayPort: freePort }, /公开示例令牌/],
+      [{ token: DEMO_TOKEN.toUpperCase(), gatewayPort: freePort }, /公开示例令牌/],
+      [{ token: 'short-token', gatewayPort: freePort }, /16/],
+      [{ token: 'has space in token 1234', gatewayPort: freePort }, /空白|可见 ASCII/],
+      [{ token: 'valid-private-token-1234', targets: '0.0.0.0/0', tcpPorts: '80', gatewayPort: freePort }, /默认路由/],
+      [{ token: 'valid-private-token-1234', targets: '::/0', tcpPorts: 'all', gatewayPort: freePort }, /默认路由/],
+      [{ token: 'valid-private-token-1234', targets: 'not-a-cidr', tcpPorts: '80', gatewayPort: freePort }, /无效/],
+      [{ token: 'valid-private-token-1234', targets: '192.168.1.0/24', gatewayPort: freePort }, /至少需要填写/],
+      [{ token: 'valid-private-token-1234', tcpPorts: '80', gatewayPort: freePort }, /目标网段/],
+      [{ token: 'valid-private-token-1234', targets: '192.168.1.0/24', tcpPorts: '70000', gatewayPort: freePort }, /超出范围/],
+      [{ token: 'valid-private-token-1234', targets: '192.168.1.0/24', tcpPorts: 'abc', gatewayPort: freePort }, /无效/],
+      [{ token: 'valid-private-token-1234' }, /对外网关端口/],
+      [{ token: 'valid-private-token-1234', gatewayPort: '18081' }, /本地管理端口/],
+      [{ token: 'valid-private-token-1234', gatewayPort: '80' }, /1024/],
+      [{ token: 'valid-private-token-1234', gatewayPort: 'abc' }, /整数/],
     ];
     for (const [payload, expected] of cases) {
       const res = await postSetup(srv.port, payload);
@@ -152,18 +182,18 @@ test('setup API rejects public demo/short tokens and invalid/unbounded targets w
     }
     const okButWrongOrigin = await postSetup(
       srv.port,
-      { token: PRIVATE_TOKEN },
+      { token: PRIVATE_TOKEN, gatewayPort: freePort },
       { Origin: 'http://evil.example' },
     );
     assert.equal(okButWrongOrigin.status, 403);
     const badType = await fetch(`http://127.0.0.1:${srv.port}/api/setup`, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
-      body: JSON.stringify({ token: PRIVATE_TOKEN }),
+      body: JSON.stringify({ token: PRIVATE_TOKEN, gatewayPort: freePort }),
     });
     assert.equal(badType.status, 415);
     assert.equal(fs.readFileSync(configPath, 'utf8'), before, 'rejected setup attempts must not modify config');
-    assert.deepEqual(JSON.parse(fs.readFileSync(configPath, 'utf8')).authorization.devices, []);
+    assert.equal(srv.gatewayServer.listening, false, 'rejected setup must not leave an external listener');
     const ready = await fetch(`http://127.0.0.1:${srv.port}/readyz`);
     assert.equal(ready.status, 503);
   } finally {
@@ -171,12 +201,43 @@ test('setup API rejects public demo/short tokens and invalid/unbounded targets w
   }
 });
 
-test('setup stores a private token and explicit allow-list, locks the page and takes effect live', async () => {
+test('setup rejects an occupied external port, keeps config untouched, and allows retrying another port', async () => {
   const { configPath } = makeConfig();
+  const before = fs.readFileSync(configPath, 'utf8');
+  const srv = await startServer(configPath);
+  const blocker = net.createServer();
+  try {
+    const occupiedPort = await new Promise((resolve) => {
+      blocker.listen(0, '0.0.0.0', () => resolve(blocker.address().port));
+    });
+    const rejected = await postSetup(srv.port, { token: PRIVATE_TOKEN, gatewayPort: occupiedPort });
+    assert.equal(rejected.status, 400);
+    assert.match(rejected.body.message || '', /已被占用/);
+    assert.equal(fs.readFileSync(configPath, 'utf8'), before);
+    assert.equal(srv.gatewayServer.listening, false);
+
+    const retryPort = await getFreePort();
+    const ok = await postSetup(srv.port, { token: PRIVATE_TOKEN, gatewayPort: retryPort });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    assert.equal(ok.body.ok, true);
+    assert.equal(ok.body.gateway.port, retryPort);
+    assert.equal(srv.gatewayServer.listening, true);
+    const live = await wsAttempt(retryPort, PRIVATE_TOKEN);
+    assert.equal(live.outcome, 'ready');
+  } finally {
+    await new Promise((resolve) => blocker.close(resolve));
+    await srv.close();
+  }
+});
+
+test('setup stores token + external gateway port + allow-list, locks management page, and listeners are separated', async () => {
+  const { configPath } = makeConfig();
+  const gatewayPort = await getFreePort();
   const srv = await startServer(configPath);
   try {
     const res = await postSetup(srv.port, {
       token: PRIVATE_TOKEN,
+      gatewayPort,
       targets: '192.168.1.0/24',
       tcpPorts: '443, 80, 443',
       udpPorts: '53',
@@ -187,8 +248,11 @@ test('setup stores a private token and explicit allow-list, locks the page and t
     assert.equal(res.body.tokenGenerated, false);
     assert.equal(res.body.deviceId, 'dev-main');
     assert.equal(res.body.allowedTargets, 1);
+    assert.deepEqual(res.body.gateway, { host: '0.0.0.0', port: gatewayPort });
 
     const saved = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    assert.deepEqual(saved.gateway, { port: gatewayPort });
+    assert.equal(saved.listen, '127.0.0.1:18081');
     assert.deepEqual(saved.authorization.devices, [{ device_id: 'dev-main', token: PRIVATE_TOKEN }]);
     assert.equal(saved.authorization.required, true);
     assert.equal(saved.authorization.deny_by_default, true);
@@ -197,60 +261,73 @@ test('setup stores a private token and explicit allow-list, locks the page and t
     ]);
     assert.equal(saved.policy.allow_unsafe_targets, false);
     assert.equal(saved.setup.completed, true);
-    assert.equal(typeof saved.setup.completed_at, 'string');
     assert.equal(saved.logging.level, 'error');
 
-    // The page locks immediately, without restarting the gateway process.
+    // Management page locks immediately, without restarting the process.
     const page = await fetch(`http://127.0.0.1:${srv.port}/`);
     const html = await page.text();
     assert.match(html, /Initial security setup is complete and locked/);
+    assert.match(html, new RegExp(`External tunnel port: <code>${gatewayPort}</code>`));
     assert.doesNotMatch(html, /id="setup-form"/);
     assert.equal(html.includes(PRIVATE_TOKEN), false);
     const ready = await fetch(`http://127.0.0.1:${srv.port}/readyz`);
     assert.deepEqual(await ready.json(), { status: 'ready' });
-    const again = await postSetup(srv.port, { token: 'another-private-token-9999' });
+    const again = await postSetup(srv.port, { token: 'another-private-token-9999', gatewayPort: await getFreePort() });
     assert.equal(again.status, 409);
     assert.equal(again.body.error, 'already_setup');
     const savedAgain = JSON.parse(fs.readFileSync(configPath, 'utf8'));
     assert.equal(savedAgain.authorization.devices[0].token, PRIVATE_TOKEN);
+    assert.equal(savedAgain.gateway.port, gatewayPort);
 
     // ACL view was swapped live inside the running gateway.
+    assert.equal(srv.gatewayServer.listening, true);
     assert.equal(srv.acl.check('192.168.1.20', 443, 'tcp').allowed, true);
     assert.equal(srv.acl.check('192.168.1.20', 22, 'tcp').allowed, false);
     assert.equal(srv.acl.check('192.168.1.20', 53, 'udp').allowed, true);
     assert.equal(srv.acl.check('10.0.0.5', 443, 'tcp').allowed, false);
     assert.equal(srv.acl.entries.length, 1);
 
-    // WebSocket auth reads the new token from the live config.
-    const valid = await wsAttempt(srv.port, PRIVATE_TOKEN);
+    // Tunnel WebSocket auth works only on the chosen external gateway port.
+    const valid = await wsAttempt(gatewayPort, PRIVATE_TOKEN);
     assert.equal(valid.outcome, 'ready');
     assert.equal(valid.message.type, 'STATE');
     assert.equal(valid.message.stateCode, protocol.STATE.READY);
-    const demo = await wsAttempt(srv.port, DEMO_TOKEN);
+    const demo = await wsAttempt(gatewayPort, DEMO_TOKEN);
     assert.deepEqual(demo, { outcome: 'http', status: 403 });
-    const wrong = await wsAttempt(srv.port, 'wrong-private-token-0000');
+    const wrong = await wsAttempt(gatewayPort, 'wrong-private-token-0000');
     assert.deepEqual(wrong, { outcome: 'http', status: 403 });
+    // Management port never serves tunnel upgrades, even with the valid token.
+    const onManagement = await wsAttempt(srv.port, PRIVATE_TOKEN);
+    assert.deepEqual(onManagement, { outcome: 'http', status: 404 });
+    // External listener does not expose management endpoints.
+    const extHealth = await fetch(`http://127.0.0.1:${gatewayPort}/healthz`);
+    assert.equal(extHealth.status, 404);
+    const extRoot = await fetch(`http://127.0.0.1:${gatewayPort}/`);
+    assert.equal(extRoot.status, 404);
   } finally {
     await srv.close();
   }
 });
 
-test('blank token setup generates a random key and defaults to denying all targets', async () => {
+test('blank token setup generates a random key, requires an external port, and defaults to denying all targets', async () => {
   const { configPath } = makeConfig();
+  const gatewayPort = await getFreePort();
   const srv = await startServer(configPath);
   try {
-    const res = await postSetup(srv.port, { token: '', targets: '', tcpPorts: '', udpPorts: '' });
+    const res = await postSetup(srv.port, { token: '', gatewayPort, targets: '', tcpPorts: '', udpPorts: '' });
     assert.equal(res.status, 200, JSON.stringify(res.body));
     assert.equal(res.body.tokenGenerated, true);
     assert.match(res.body.token, /^[A-Za-z0-9_-]{40,}$/);
     assert.equal(res.body.allowedTargets, 0);
+    assert.equal(res.body.gateway.port, gatewayPort);
     const saved = JSON.parse(fs.readFileSync(configPath, 'utf8'));
     assert.equal(saved.authorization.devices[0].token, res.body.token);
+    assert.equal(saved.gateway.port, gatewayPort);
     assert.deepEqual(saved.policy.allowed_targets, []);
     assert.equal(saved.policy.allow_unsafe_targets, false);
     assert.equal(srv.acl.check('192.168.1.2', 80, 'tcp').allowed, false);
     assert.equal(srv.acl.check('10.0.0.2', 443, 'tcp').allowed, false);
-    const valid = await wsAttempt(srv.port, res.body.token);
+    const valid = await wsAttempt(gatewayPort, res.body.token);
     assert.equal(valid.outcome, 'ready');
   } finally {
     await srv.close();

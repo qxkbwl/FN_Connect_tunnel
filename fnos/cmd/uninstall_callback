@@ -1,5 +1,24 @@
 #!/bin/bash
-# Called after uninstall cleanup. Nothing else to remove: fnOS removes the
-# managed Docker project and application files.
+# Best-effort second chance to clear the persisted setup config in case the
+# data-share directory was still present after the uninstall hook.
+set -u
+
+APP_NAME="${TRIM_APPNAME:-fn-tunnel-gateway}"
+CONFIG_DIRS=()
+if [ -n "${TRIM_DATA_SHARE_PATHS:-}" ]; then
+    CONFIG_DIRS+=("${TRIM_DATA_SHARE_PATHS%%:*}")
+fi
+CONFIG_DIRS+=(
+    "/var/apps/${APP_NAME}/shares/config"
+    "/var/apps/${APP_NAME}/shares/${APP_NAME}/config"
+    "/var/apps/${APP_NAME}/share/config"
+)
+
+for dir in "${CONFIG_DIRS[@]}"; do
+    [ -n "$dir" ] || continue
+    if [ -d "$dir" ]; then
+        rm -f "${dir}/config.json" 2>/dev/null || true
+    fi
+done
 
 exit 0

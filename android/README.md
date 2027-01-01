@@ -71,16 +71,22 @@ test/
 The settings pages store their values on the device with
 `shared_preferences`:
 
-- Gateway URL, e.g. `wss://gateway.example.com/`. `http://` / `https://`
-  input is normalized to `ws://` / `wss://`, trailing slashes are stripped,
-  and a bare `ws(s)://host` gets the default `/wisp/` path appended.
+- Gateway URL, e.g. `ws://192.168.1.10:18082/` (the external gateway port chosen
+  in the gateway's first-run setup) or `wss://gateway.example.com/` through a
+  TLS-terminating FN Connect/reverse-proxy mapping. The new-device default
+  placeholder is the external port `18082`; gateway 1.0.4 no longer serves
+  tunnels on management port `18081`. `http://` / `https://` input is
+  normalized to `ws://` / `wss://`, trailing slashes are stripped, and a bare
+  `ws(s)://host` gets the default `/wisp/` path appended.
 - WebSocket path (default `/wisp/`).
 - Device token (sent as `Authorization: Bearer <token>`). There is **no default
-  token** and the retired public demo token is rejected by the gateway. After
-  installing the gateway, open its web page for the first-run security setup
-  and set/generate a private key (at least 16 characters), then enter that key
-  here (or the per-device token registered in the gateway's `config.json`
-  `authorization.devices[].token`). Each gateway/device should use its own
+  token** and the retired public demo token is rejected by the gateway. For
+  gateway 1.0.4, open its management page on the NAS or through an SSH tunnel
+  (`http://127.0.0.1:18081/`) for the one-time setup; set/generate a private
+  key (at least 16 characters), choose the external gateway port and explicit
+  target ACL, then enter that key here. Setup locks the page; forgetting or
+  changing the key/port requires uninstalling and reinstalling the fnOS app
+  (uninstall clears `config.json`). Each gateway/device should use its own
   independent random token. On a 403 the app asks you to log in again or verify
   the token; it never falls back to any built-in or public token.
 - Login page URL (default `https://5ddd.com/example-fn-id`, a placeholder —
@@ -101,27 +107,34 @@ The settings pages store their values on the device with
   pages are switched from the collapsible left sidebar, expanded or
   collapsed with the menu button in the top app bar.
 
-The "新手教程" page lists the four setup steps: deploy the gateway keeping the
-Docker container name fixed at `fn-tunnel-gateway` (renaming it breaks
-automatic gateway discovery), enter the login page URL
-(`https://5ddd.com/<FN ID>`), log in so the app automatically discovers the
-gateway entry (`wss://<Docker container ID>-0.<FN ID>.5ddd.com`, converting
-HTTPS to `wss://`), then turn on the virtual NIC switch with the desired
-route CIDRs (the switch also connects the gateway) and grant the system VPN
-permission.
+The "新手教程" page lists the four setup steps: deploy the gateway; for
+gateway 1.0.4, set the device key, external gateway port (1024–65535, not
+18081) and target ACL through the loopback management page on the NAS or via an
+SSH tunnel, then enter that external-port entry manually on the "网关连接" page
+and the key under "设备令牌"; enter the login page URL
+(`https://5ddd.com/<FN ID>`), use the FN Connect login when needed for cookies
+(the old Docker quick-access `18081` auto-discovery no longer applies to 1.0.4),
+then turn on the virtual NIC switch with the desired route CIDRs (the switch
+also connects the gateway) and grant the system VPN permission. The container
+name still stays `fn-tunnel-gateway` for compatibility with older gateways.
 
 The "FN Connect 登录" page opens the configured login page URL (default
 placeholder `https://5ddd.com/example-fn-id`) in a WebView. A small message
 bridge is injected only on the configured approved origin, accepting a device
 token when the page calls `postToken()`. After login the page shows a
-"请勿关闭网页" notice and automatically opens the fnOS Docker app (same-origin
-iframe), loads the container list, finds the container whose name is exactly
-`fn-tunnel-gateway`, hovers its "快捷访问" button, clicks the `18081` entry, and
-captures the URL passed to `window.open`. The container name must not be
-renamed, otherwise discovery fails. The app validates that URL, derives
-`entryUrl` (`wss://` for the FN Connect host, `ws://` for a LAN host, so an
-HTTPS quick-access URL is converted to `wss://`), saves it, then visits the
-entry origin to capture its login cookie and closes the login page automatically.
+"请勿关闭网页" notice and, for older gateways, automatically opens the fnOS
+Docker app (same-origin iframe), loads the container list, finds the container
+whose name is exactly `fn-tunnel-gateway`, hovers its "快捷访问" button, clicks the
+`18081` entry, and captures the URL passed to `window.open`. **Gateway 1.0.4
+only binds 18081 to loopback for local management and no longer declares a
+`service_port`/Docker quick-access entry, so this automatic discovery cannot
+work against 1.0.4.** For 1.0.4, save/close the login page and enter the
+external-port gateway URL manually on the "网关连接" page; the old flow remains
+for older gateways or custom FN Connect mappings. When discovery captures a
+valid URL, the app validates it, derives `entryUrl` (`wss://` for the FN
+Connect host, `ws://` for a LAN host, so an HTTPS quick-access URL is converted
+to `wss://`), saves it, then visits the entry origin to capture its login
+cookie and closes the login page automatically.
 Gateway discovery only updates `entryUrl`; the configured login page URL and
 its approved origin remain unchanged. When the login page closes, the app
 switches to the status page and attempts to connect once; that automatic
@@ -129,8 +142,9 @@ connection is still subject to LAN detection and shows
 `已经在内网，不能启动隧道服务` instead of connecting when the gateway entry is
 on the current LAN or a split route overlaps the local LAN.
 If discovery times out or the container is not found, the page explains how to
-open the quick-access entry manually; the app still captures and closes once a
-valid URL is observed. The app queries both the last visited URL and the origin
+open the quick-access entry manually (older gateways) or enter the external
+port manually (1.0.4); the app still captures and closes once a valid URL is
+observed. The app queries both the last visited URL and the origin
 root for each visited origin plus the login origin and the tunnel entry origin,
 merges the results by cookie name (more specific URL wins), and never
 overwrites an existing saved jar when a query fails or returns nothing. Parent
@@ -196,13 +210,13 @@ flutter test test/tunnel_e2e_test.dart
 - SOCKS5 supports `CONNECT` only; `UDP ASSOCIATE` and `BIND` are rejected.
 - The virtual interface therefore forwards TCP only; UDP (including DNS
   over UDP) does not work through it.
-- The saved login cookie must come from a fresh FN Connect login and must
-  include the tunnel entry host's session: log in and wait for automatic
-  gateway discovery to visit the entry origin and close the page. If discovery
-  cannot find `fn-tunnel-gateway`, open its "快捷访问" entry manually and wait
-  for the page to close. Cookie files captured before the gateway entry changed
-  can still be rejected at the FN Connect edge (HTML 403) instead of reaching
-  the gateway.
+- For older gateways / FN Connect mapped entries, the saved login cookie must
+  come from a fresh FN Connect login that visits the tunnel entry origin. For
+  gateway 1.0.4, automatic discovery through Docker quick-access `18081` is not
+  available; enter the external-port entry manually on "网关连接" and verify the
+  client flow against your actual TLS/mapping. Cookie files captured before the
+  gateway entry changed can still be rejected at the FN Connect edge (HTML 403)
+  instead of reaching the gateway.
 - The tunnel runs while the app is in the foreground; the virtual interface
   uses a foreground `VpnService` notification while it is active.
 - `minSdk` is 29 because the bundled hev AAR is built for Android 10+.

@@ -26,8 +26,8 @@ void main() {
     expect(find.byType(ChoiceChip), findsNothing);
     expect(find.byTooltip('保存配置'), findsNothing);
     expect(find.byIcon(Icons.save_outlined), findsNothing);
-    expect(find.text('第一步：部署网关并保持容器名'), findsOneWidget);
-    expect(find.textContaining('不要重命名容器'), findsOneWidget);
+    expect(find.text('第一步：部署网关、设置对外端口并填写入口'), findsOneWidget);
+    expect(find.textContaining('只绑定 NAS 本机'), findsOneWidget);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getBool(tutorialSeenPrefsKey), isTrue);
 
@@ -82,7 +82,7 @@ void main() {
       find.byWidgetPredicate(
         (widget) =>
             widget is TextField &&
-            widget.controller?.text == 'ws://192.168.1.10:18081',
+      widget.controller?.text == 'ws://192.168.1.10:18082',
       ),
       findsOneWidget,
     );
@@ -308,7 +308,7 @@ void main() {
     final entryField = find.byWidgetPredicate(
       (widget) =>
           widget is TextField &&
-          widget.controller?.text == 'ws://192.168.1.10:18081',
+      widget.controller?.text == 'ws://192.168.1.10:18082',
     );
     expect(entryField, findsOneWidget);
     await tester.enterText(entryField, 'wss://auto-save.example.com');
@@ -356,7 +356,7 @@ void main() {
 
     expect(find.text('隧道网关连接状态'), findsOneWidget);
     expect(find.text('未连接'), findsOneWidget);
-    expect(find.text('第一步：部署网关并保持容器名'), findsNothing);
+      expect(find.text('第一步：部署网关、设置对外端口并填写入口'), findsNothing);
     expect(find.byTooltip('展开菜单'), findsOneWidget);
     expect(find.byKey(const Key('nav-status')), findsNothing);
   });

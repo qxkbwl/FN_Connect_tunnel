@@ -46,19 +46,22 @@ async function startGateway(limitOverrides = {}) {
     },
     logging: { level: 'error' },
   }));
-  const { server, wisp } = createGatewayServer({
+  const { gatewayServer, wisp } = createGatewayServer({
     config: loadConfig(configPath),
     logger: createLogger({ level: 'error', version: 'test' }),
   });
-  const port = await listen(server);
+  // Tunnel WebSocket traffic is served only by the external gateway listener,
+  // never by the loopback-only management server.
+  const port = await listen(gatewayServer);
   return {
     port,
-    server,
+    server: gatewayServer,
+    gatewayServer,
     wisp,
     wss: wisp.wss,
     gateway: wisp.gateway,
     async close() {
-      await new Promise((resolve) => server.close(resolve));
+      await new Promise((resolve) => gatewayServer.close(resolve));
       fs.rmSync(tmp, { recursive: true, force: true });
     },
   };

@@ -1,5 +1,8 @@
 {
-  "listen": "0.0.0.0:18081",
+  "listen": "127.0.0.1:18081",
+  "gateway": {
+    "port": 0
+  },
   "path": "/wisp/",
   "authorization": {
     "required": true,

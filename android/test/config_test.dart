@@ -76,7 +76,7 @@ void main() {
     const config = AppConfig();
     expect(config.deviceToken, '');
     expect(defaultDeviceToken, '');
-    expect(config.entryUrl, 'ws://192.168.1.10:18081/');
+    expect(config.entryUrl, 'ws://192.168.1.10:18082/');
     expect(
       AppConfig.fromJson({'entryUrl': 'wss://gw.example.com'}).deviceToken,
       '',

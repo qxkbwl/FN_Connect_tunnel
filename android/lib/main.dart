@@ -62,7 +62,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   // Debug builds can pre-fill a LAN test gateway; release builds never ship one.
-  final _entryUrl = TextEditingController(text: 'ws://192.168.1.10:18081/');
+  final _entryUrl = TextEditingController(text: 'ws://192.168.1.10:18082/');
   final _path = TextEditingController(text: '/wisp/');
   final _token = TextEditingController(text: defaultDeviceToken);
   final _loginUrl = TextEditingController(text: defaultLoginUrl);
@@ -453,7 +453,7 @@ class _HomePageState extends State<HomePage> {
     }
     if (entryOrigin != null && !hasEntryCookie) {
       return '连接失败（HTTP 403）：已携带登录 Cookie，但缺少隧道入口 $entryOrigin 的登录状态。'
-          '请重新登录并等待自动获取网关地址完成；若仍失败请核对设备令牌与网关配置';
+          '请重新登录并等待自动获取网关地址完成；1.0.4 网关无 18081 快捷访问，如自动获取失败请在「网关连接」手工填写对外端口入口并核对设备令牌';
     }
     return '连接失败（HTTP 403）：已携带登录 Cookie。可能是登录状态已过期、入口已变化或设备令牌不匹配；'
         '请重新登录或核对设备令牌';
@@ -755,9 +755,9 @@ class _HomePageState extends State<HomePage> {
     });
     final entryOrigin = tunnelOriginOfEntryUrl(_entryUrl.text);
     if (!updated.hasCookies) {
-      _snack('已从登录页返回，但没有保存到登录状态；请重新打开登录页等待自动获取完成');
+      _snack('已从登录页返回，但没有保存到登录状态；旧版网关可重新打开登录页等待自动获取，1.0.4 请在「网关连接」手工填写对外端口入口并填入设备令牌');
     } else if (entryOrigin != null && !updated.hasCookiesForOrigin(entryOrigin)) {
-      _snack('已保存登录状态，但缺少隧道入口的 Cookie；请重新打开登录页完成登录并等待自动获取网关地址');
+      _snack('已保存登录状态，但缺少隧道入口的 Cookie；旧版网关请重新打开登录页等待自动获取；1.0.4 请在「网关连接」手工填写对外端口入口');
     } else {
       _snack('登录状态已保存，正在自动连接网关');
     }
@@ -1158,11 +1158,14 @@ class _HomePageState extends State<HomePage> {
   Widget _tutorialPage(ThemeData theme) {
     const steps = <List<String>>[
       [
-        '第一步：部署网关并保持容器名',
-        '先在飞牛中部署隧道网关服务。Docker 容器名必须保持为 fn-tunnel-gateway，'
-            '不要重命名容器，也不要修改 docker-compose 中的 container_name，'
-            '否则登录后客户端自动识别网关容器会失败。'
-            '网关入口地址无需手工填写，登录成功后客户端会自动获取并填入「网关连接」。',
+        '第一步：部署网关、设置对外端口并填写入口',
+        '先在飞牛中部署隧道网关。1.0.4 网关的 18081 只绑定 NAS 本机用于首次设置/管理，'
+            '请在 NAS 本机或通过 SSH 隧道打开管理页，设置设备密钥、对外网关端口（1024–65535，不能是 18081）'
+            '与允许访问的目标/端口；设置后页面锁定，忘记密钥或端口只能卸载重装应用。'
+            '随后在「网关连接」页手工填写对外网关入口（例如 ws://<NAS 地址>:<对外端口>；'
+            '外网填写经 FN Connect/反向代理映射并终止 TLS 的 wss:// 入口），路径保持 /wisp/。'
+            '1.0.4 不再提供 Docker 快捷访问 18081，登录后的自动发现可能不适用；'
+            '容器名仍保持 fn-tunnel-gateway 以兼容旧版本。',
       ],
       [
         '第二步：填写登录页与设备令牌',
@@ -1170,21 +1173,20 @@ class _HomePageState extends State<HomePage> {
             '（也就是 FN 设置的地址），例如 https://5ddd.com/<FN ID>。'
             '打开「FN Connect 登录」→「设备令牌」填写访问密钥：首次部署后请在网关网页（首次安全设置页）设置或生成独立密钥，'
             '并把该密钥填入这里；旧的公开示例令牌已被网关拒绝，没有任何默认令牌。'
-            '若后续在网关 config.json 中为该设备登记了独立 token，请同步填写。'
+            '忘记密钥或修改密钥/端口只能卸载重装网关应用后重新首次设置。'
             '所有修改都会自动保存，无需再点保存按钮。',
       ],
       [
-        '第三步：登录并自动获取网关地址',
+        '第三步：登录并在「网关连接」确认入口',
         '打开「FN Connect 登录」点击「打开飞牛登录页」完成飞牛账号登录。'
             '登录成功后请勿关闭网页：客户端会自动打开飞牛 Docker 中的 fn-tunnel-gateway 容器，'
-            '通过「快捷访问」获取网关入口地址并自动填入「网关连接」。'
+            '尝试通过「快捷访问」获取网关入口地址并填入「网关连接」（旧版网关/已映射入口可用）。'
+            '1.0.4 网关没有 18081 快捷访问，自动获取不适用；此时请点右上角「保存并返回」，'
+            '然后在「网关连接」页手工填写首次设置页选择的对外网关端口入口。'
             '如果获取到的是 HTTPS 入口，会自动转换为 wss:// 后使用。'
             '随后客户端自动访问入口站点保存登录 Cookie，完成后自动关闭网页。'
-            '如果网关容器重建导致入口域名变化，entryUrl 会自动更新为新的地址；'
-            '如果登录后没有自动关闭，可点击飞牛网页中的 Docker → fn-tunnel-gateway → 「快捷访问」，'
-            '客户端捕获到地址后会继续完成，也可以点右上角「保存并返回」。'
             '返回客户端后会自动跳转到「状态」页面并连接网关，隧道状态显示 READY 即正常。'
-            '若提示 403，请重新打开登录页完成登录，或核对登录状态与设备令牌。',
+            '若提示 403，请核对「网关连接」的入口地址、登录状态与设备令牌。',
       ],
       [
         '第四步：开启虚拟网卡与分流路由',
@@ -2326,8 +2328,8 @@ class _LoginWebViewPageState extends State<LoginWebViewPage>
     setState(() {
       _discoveryTimedOut = true;
       _discoveryMessage = '登录成功，但自动获取网关地址超时或未找到 fn-tunnel-gateway 容器。'
-          '请确认 Docker 中的网关容器正在运行；也可以继续在网页中手动打开 fn-tunnel-gateway，'
-          '点击「快捷访问」中 18081 的地址，客户端会自动继续保存并关闭；或点右上角「保存并返回」。';
+          '旧版网关可确认容器运行后，在网页中打开 fn-tunnel-gateway 并点击「快捷访问」中 18081 的地址；'
+          '1.0.4 网关没有 18081 快捷访问，请点右上角「保存并返回」，并在客户端「网关连接」手工填写对外端口入口。';
     });
   }
 
@@ -2349,7 +2351,7 @@ class _LoginWebViewPageState extends State<LoginWebViewPage>
       if (mounted) {
         setState(() {
           _discoveryMessage = '已获取到地址 $raw，但它不属于当前登录域名，无法自动设为隧道入口；'
-              '请确认快捷访问地址或在「网关连接」中手动填写隧道入口地址。';
+              '请确认快捷访问地址，或在「网关连接」中手动填写对外网关端口/入口地址。';
         });
       }
       return;
@@ -2440,11 +2442,11 @@ class _LoginWebViewPageState extends State<LoginWebViewPage>
     }
     if (_tokenReceived) {
       return '已从登录页接收设备令牌，返回后将自动保存。登录成功后请勿关闭网页：'
-          '客户端会自动获取网关地址并保存登录状态，完成后自动关闭网页；也可随时点右上角「保存并返回」。';
+          '客户端会尝试自动获取网关地址并保存登录状态，完成后自动关闭网页；也可随时点右上角「保存并返回」。';
     }
-    return '登录成功后请勿关闭网页：客户端会自动打开飞牛 Docker，查找名为 fn-tunnel-gateway 的容器并获取网关地址，'
+    return '登录成功后请勿关闭网页：客户端会尝试打开飞牛 Docker，查找名为 fn-tunnel-gateway 的容器并获取网关地址，'
         '同时保存登录 Cookie，完成后自动关闭网页。如果页面出现设备授权入口，提交的令牌会自动回填。'
-        '若自动获取失败，请检查容器名是否仍为 fn-tunnel-gateway。';
+        '若自动获取失败：1.0.4 网关请在「网关连接」手工填写对外端口入口；旧版网关请检查容器名是否仍为 fn-tunnel-gateway。';
   }
 
   @override

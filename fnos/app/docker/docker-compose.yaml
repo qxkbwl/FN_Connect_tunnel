@@ -1,25 +1,26 @@
 services:
   gateway:
-    # Use the official multi-arch Node.js image so no private registry image is
-    # required. The gateway source is mounted read-only from the installed app
-    # package (${TRIM_APPDEST}/gateway), next to the editable config share.
+    # Official multi-arch Node.js image so no private registry image is required.
+    # Source is mounted read-only from the installed app package; config share is
+    # writable for the one-time setup persisted in config.json.
     image: node:20-alpine
-    # Keep this exact name: Windows/Android clients auto-discover the container
-    # by name and read its FN Connect "快捷访问" entry.
     container_name: fn-tunnel-gateway
     restart: unless-stopped
-    # Run as the fnOS package user so the mounted config share stays readable
-    # and writable without running the container as root.
+    # Host networking is required by the two-listener design: the management
+    # page binds only to NAS 127.0.0.1:18081 (local/SSH-tunnel only), while the
+    # external tunnel port is chosen at first-run setup and must be bound
+    # directly on the NAS so it is externally reachable. Docker published ports
+    # are fixed at container creation and cannot provide loopback-only
+    # management plus an arbitrary user-selected external port. Host mode also
+    # creates no Docker bridge/subnet of its own.
+    network_mode: host
+    # Run as the fnOS package user; no root inside the container.
     user: "${TRIM_UID:-1000}:${TRIM_GID:-1000}"
     working_dir: /app
     command: ["sh", "/app/fnos-entrypoint.sh"]
     environment:
       NODE_ENV: production
       TZ: "${TRIM_SYS_TIMEZONE:-Asia/Shanghai}"
-    ports:
-      # manifest service_port=18081 and the clients' quick-access lookup both
-      # rely on the gateway being reachable on host port 18081.
-      - "${TRIM_SERVICE_PORT:-18081}:18081/tcp"
     volumes:
       - "${TRIM_APPDEST}/gateway:/app:ro"
       - "${TRIM_DATA_SHARE_PATHS:-/var/apps/fn-tunnel-gateway/shares/config}:/app/config:rw"
@@ -30,20 +31,10 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    # Reuse fnOS's system default network instead of letting Compose create a
-    # project-specific bridge with an extra subnet (app store review rule).
-    networks:
-      - trim-default
     healthcheck:
+      # Management port is loopback-only; the host-network container can probe it.
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:18081/healthz"]
       interval: 30s
       timeout: 3s
       retries: 3
       start_period: 5s
-
-# System-provided fnOS bridge (present on every fnOS Docker host); external
-# means Compose never creates or owns it and allocates no additional subnet.
-networks:
-  trim-default:
-    external: true
-    name: trim-default

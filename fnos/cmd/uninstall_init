@@ -1,5 +1,25 @@
 #!/bin/bash
-# Called before uninstall. The gateway is stateless; the config share holds the
-# user's tokens and access rules and is not deleted by this script.
+# Removing the app is the supported reset path for a forgotten device key or
+# external gateway port. Delete the persisted setup config so a later reinstall
+# starts again at the one-time first-run setup page instead of reusing old values.
+set -u
+
+APP_NAME="${TRIM_APPNAME:-fn-tunnel-gateway}"
+CONFIG_DIRS=()
+if [ -n "${TRIM_DATA_SHARE_PATHS:-}" ]; then
+    CONFIG_DIRS+=("${TRIM_DATA_SHARE_PATHS%%:*}")
+fi
+CONFIG_DIRS+=(
+    "/var/apps/${APP_NAME}/shares/config"
+    "/var/apps/${APP_NAME}/shares/${APP_NAME}/config"
+    "/var/apps/${APP_NAME}/share/config"
+)
+
+for dir in "${CONFIG_DIRS[@]}"; do
+    [ -n "$dir" ] || continue
+    if [ -d "$dir" ]; then
+        rm -f "${dir}/config.json" "${dir}/config.json".tmp.* 2>/dev/null || true
+    fi
+done
 
 exit 0

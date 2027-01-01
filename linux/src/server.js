@@ -2,11 +2,18 @@
 'use strict';
 
 const http = require('node:http');
+const net = require('node:net');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { parseArgs } = require('node:util');
-const { loadConfig, ConfigError, MIN_TOKEN_LENGTH, isRetiredDemoToken } = require('./config');
+const {
+  loadConfig,
+  ConfigError,
+  MIN_TOKEN_LENGTH,
+  MIN_GATEWAY_PORT,
+  isRetiredDemoToken,
+} = require('./config');
 const { createLogger } = require('./logger');
 const { createAcl, parseCidr } = require('./acl');
 const { createWispHandler } = require('./wsHandler');
@@ -17,6 +24,7 @@ const WEB_DIR = path.join(__dirname, '..', 'web');
 const SETUP_BODY_LIMIT = 16 * 1024;
 const SETUP_DEVICE_ID = 'dev-main';
 const MAX_SETUP_TARGETS = 64;
+const MANAGEMENT_PORT_FORBIDDEN = 18081;
 const PAGE_CSP = "default-src 'self'; style-src 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'";
 
 class SetupError extends Error {
@@ -71,6 +79,22 @@ function sendScript(res, js, method = 'GET') {
     'X-Content-Type-Options': 'nosniff',
   });
   res.end(method === 'HEAD' ? undefined : js);
+}
+
+function rejectManagementUpgrade(socket) {
+  const response =
+    'HTTP/1.1 404 Not Found\r\n' +
+    'Content-Type: text/plain; charset=utf-8\r\n' +
+    'Content-Length: 10\r\n' +
+    'Connection: close\r\n' +
+    'Cache-Control: no-store\r\n' +
+    '\r\n' +
+    'not found\n';
+  try {
+    socket.end(response);
+  } catch {
+    try { socket.destroy(); } catch {}
+  }
 }
 
 function parsePortList(value, label) {
@@ -128,6 +152,24 @@ function buildSetupToken(raw) {
     }
   }
   return { token, generated };
+}
+
+function parseExternalGatewayPort(raw, managementPort) {
+  const text = typeof raw === 'number' ? String(raw) : String(raw ?? '').trim();
+  if (!text) {
+    throw new SetupError('请填写对外网关端口（1024–65535，且不能是 18081）');
+  }
+  if (!/^\d{1,5}$/.test(text)) {
+    throw new SetupError('对外网关端口必须是 1024–65535 的整数');
+  }
+  const port = Number(text);
+  if (!Number.isInteger(port) || port < MIN_GATEWAY_PORT || port > 65535) {
+    throw new SetupError(`对外网关端口必须在 ${MIN_GATEWAY_PORT}–65535 之间`);
+  }
+  if (port === MANAGEMENT_PORT_FORBIDDEN || port === managementPort) {
+    throw new SetupError(`对外网关端口不能使用本地管理端口 ${MANAGEMENT_PORT_FORBIDDEN}，请更换端口`);
+  }
+  return port;
 }
 
 function buildSetupTargets(payload) {
@@ -213,6 +255,34 @@ function persistSetup(configPath, raw) {
   return nextConfig;
 }
 
+function canBindPublicPort(port) {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.unref();
+    probe.once('error', (err) => {
+      probe.close(() => {});
+      if (err.code === 'EADDRINUSE') {
+        reject(new SetupError(`对外网关端口 ${port} 已被占用，请更换端口`));
+      } else if (err.code === 'EACCES' || err.code === 'EPERM') {
+        reject(new SetupError(`对外网关端口 ${port} 无法绑定（权限不足），请更换 1024 以上端口`));
+      } else {
+        reject(new SetupError(`对外网关端口 ${port} 无法绑定，请更换端口`));
+      }
+    });
+    probe.once('listening', () => {
+      probe.close((err) => {
+        if (err) reject(new SetupError(`对外网关端口 ${port} 检查失败，请更换端口`));
+        else resolve();
+      });
+    });
+    probe.listen(port, '0.0.0.0');
+  });
+}
+
+function formatListen(host, port) {
+  return host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`;
+}
+
 function createGatewayServer({ config, logger, configPath = null }) {
   const aclState = { current: createAcl(config.policy) };
   // Sessions hold this stable view; a successful first-run setup swaps the
@@ -229,17 +299,57 @@ function createGatewayServer({ config, logger, configPath = null }) {
     setupHtml: readWebFile('setup.html'),
     setupJs: readWebFile('setup.js'),
   };
+
+  // External tunnel listener: bound on 0.0.0.0 at the port chosen during the
+  // one-time setup. It only accepts WebSocket upgrades for the tunnel path and
+  // never serves the management page, setup API or health endpoints.
+  const gatewayServer = http.createServer((req, res) => {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': 10, 'Cache-Control': 'no-store' });
+    res.end('not found\n');
+  });
+  gatewayServer.on('upgrade', (req, socket, head) => wisp.handleUpgrade(req, socket, head));
+  gatewayServer.on('error', (err) => {
+    logger.error('gateway.server_error', { errorCode: err.code || 'GATEWAY_SERVER_ERROR' });
+  });
+
+  function listenGateway(port) {
+    if (gatewayServer.listening) {
+      return Promise.resolve(gatewayServer.address());
+    }
+    return new Promise((resolve, reject) => {
+      const onError = (err) => {
+        gatewayServer.removeListener('listening', onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        gatewayServer.removeListener('error', onError);
+        resolve(gatewayServer.address());
+      };
+      gatewayServer.once('error', onError);
+      gatewayServer.once('listening', onListening);
+      gatewayServer.listen(port, '0.0.0.0');
+    });
+  }
+
+  function closeGateway() {
+    if (!gatewayServer.listening) return Promise.resolve();
+    return new Promise((resolve) => gatewayServer.close(() => resolve()));
+  }
+
   const setupRequired = () => config.setupRequired === true;
   const setupHtml = () => web.setupHtml
     .replace(/__LISTEN_PORT__/g, escapeHtml(config.listen.port))
-    .replace(/__LISTEN_HOST__/g, escapeHtml(config.listen.host));
+    .replace(/__LISTEN_HOST__/g, escapeHtml(config.listen.host))
+    .replace(/__MANAGEMENT_ADDR__/g, escapeHtml(formatListen(config.listen.host, config.listen.port)));
+  const indexHtml = () => web.indexHtml
+    .replace(/__GATEWAY_PORT__/g, escapeHtml(config.gateway && config.gateway.port > 0 ? config.gateway.port : '—'));
 
   async function handleSetup(req, res) {
     if (!setupRequired()) {
       sendJson(res, 409, {
         ok: false,
         error: 'already_setup',
-        message: '首次安全设置已完成并锁定，网页不再允许修改密钥或访问策略；如需调整请通过 SSH 编辑 config.json 后重启应用。',
+        message: '首次安全设置已完成并锁定，网页不再允许修改设备密钥、对外网关端口或访问策略；忘记或需要修改请卸载并重新安装应用。',
       });
       return;
     }
@@ -274,9 +384,12 @@ function createGatewayServer({ config, logger, configPath = null }) {
     let token;
     let generated;
     let entries;
+    let gatewayPort;
     try {
       ({ token, generated } = buildSetupToken(payload.token));
       entries = buildSetupTargets(payload);
+      gatewayPort = parseExternalGatewayPort(payload.gatewayPort, config.listen.port);
+      await canBindPublicPort(gatewayPort);
     } catch (err) {
       if (err instanceof SetupError) {
         logger.warn('setup.rejected', { reason: err.message });
@@ -286,6 +399,16 @@ function createGatewayServer({ config, logger, configPath = null }) {
       throw err;
     }
 
+    // Bind the public gateway listener before persisting, so a port conflict
+    // leaves the config untouched and the setup page can retry another port.
+    try {
+      await listenGateway(gatewayPort);
+    } catch (err) {
+      logger.warn('setup.gateway_port_failed', { errorCode: err.code || 'LISTEN_FAILED', port: gatewayPort });
+      sendJson(res, 400, { ok: false, error: 'invalid_setup', message: `对外网关端口 ${gatewayPort} 无法监听（${err.code || 'LISTEN_FAILED'}），请更换端口` });
+      return;
+    }
+
     let existingRaw = {};
     try {
       const text = fs.readFileSync(configPath, 'utf8');
@@ -293,12 +416,15 @@ function createGatewayServer({ config, logger, configPath = null }) {
       if (!existingRaw || typeof existingRaw !== 'object' || Array.isArray(existingRaw)) existingRaw = {};
     } catch (err) {
       if (err.code !== 'ENOENT') {
+        await closeGateway();
         sendJson(res, 500, { ok: false, error: 'read_config_failed', message: '无法读取当前配置文件。' });
         return;
       }
     }
     const raw = {
       ...existingRaw,
+      listen: formatListen(config.listen.host, config.listen.port),
+      gateway: { ...(existingRaw.gateway || {}), port: gatewayPort },
       authorization: {
         ...(existingRaw.authorization || {}),
         required: true,
@@ -313,7 +439,7 @@ function createGatewayServer({ config, logger, configPath = null }) {
       setup: {
         completed: true,
         completed_at: new Date().toISOString(),
-        version: 1,
+        version: 2,
       },
     };
 
@@ -321,19 +447,19 @@ function createGatewayServer({ config, logger, configPath = null }) {
     try {
       nextConfig = persistSetup(configPath, raw);
     } catch (err) {
+      await closeGateway();
       logger.error('setup.persist_failed', { error: err.code || err.name || 'SETUP_WRITE_FAILED' });
       sendJson(res, 500, { ok: false, error: 'persist_failed', message: '保存首次设置失败，请检查配置文件目录权限后重试。' });
       return;
     }
 
-    // Apply the new configuration live: WebSocket auth reads devices at
-    // upgrade time and sessions query the ACL view above.
     Object.assign(config, nextConfig);
     aclState.current = createAcl(nextConfig.policy);
     logger.info('setup.completed', {
       deviceId: SETUP_DEVICE_ID,
       allowedTargets: entries.length,
       tokenGenerated: generated,
+      gatewayPort,
     });
     sendJson(res, 200, {
       ok: true,
@@ -341,8 +467,9 @@ function createGatewayServer({ config, logger, configPath = null }) {
       tokenGenerated: generated,
       deviceId: SETUP_DEVICE_ID,
       allowedTargets: entries.length,
-      listen: { host: config.listen.host, port: config.listen.port },
-      message: '首次安全设置已完成并锁定，网页不再提供密钥或策略修改入口。',
+      gateway: { host: '0.0.0.0', port: gatewayPort },
+      management: { host: config.listen.host, port: config.listen.port },
+      message: '首次安全设置已完成并锁定；后续如需修改密钥或端口，请卸载并重新安装应用。',
     });
   }
 
@@ -375,7 +502,7 @@ function createGatewayServer({ config, logger, configPath = null }) {
       case '/index.html':
       case '/setup':
         if (setupRequired()) sendHtml(res, setupHtml(), method);
-        else sendHtml(res, web.indexHtml, method);
+        else sendHtml(res, indexHtml(), method);
         return;
       case '/setup.js':
         sendScript(res, web.setupJs, method);
@@ -388,23 +515,42 @@ function createGatewayServer({ config, logger, configPath = null }) {
         return;
       case '/readyz':
         if (setupRequired()) sendJson(res, 503, { status: 'setup_required' });
-        else sendJson(res, 200, { status: 'ready' });
+        else if (gatewayServer.listening) sendJson(res, 200, { status: 'ready' });
+        else sendJson(res, 503, { status: 'gateway_unavailable' });
         return;
       default:
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': 10 });
         res.end('not found\n');
     }
   });
+  // The management port is intentionally loopback-only and must never accept
+  // tunnel WebSocket traffic; upgrades on it are rejected.
+  server.on('upgrade', (req, socket) => rejectManagementUpgrade(socket));
 
-  server.on('upgrade', (req, socket, head) => wisp.handleUpgrade(req, socket, head));
-  return { server, wisp, acl };
+  return { server, gatewayServer, listenGateway, closeGateway, wisp, acl };
 }
 
 function usage() {
   return 'Usage: node src/server.js --config <path-to-config.json>\n';
 }
 
-function main(argv) {
+async function listenManagement(server, host, port) {
+  await new Promise((resolve, reject) => {
+    const onError = (err) => {
+      server.removeListener('listening', onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      server.removeListener('error', onError);
+      resolve();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(port, host);
+  });
+}
+
+async function main(argv) {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -420,21 +566,42 @@ function main(argv) {
   const configPath = values.config || path.join(__dirname, '..', 'config', 'config.json');
   const config = loadConfig(configPath);
   const logger = createLogger({ level: config.logging.level, version: VERSION });
-  const { server, wisp } = createGatewayServer({ config, logger, configPath });
+  const {
+    server,
+    listenGateway,
+    closeGateway,
+    wisp,
+  } = createGatewayServer({ config, logger, configPath });
 
-  server.on('error', (err) => {
-    logger.error('server.error', { errorCode: err.code || 'SERVER_ERROR' });
-    process.exitCode = 1;
+  try {
+    await listenManagement(server, config.listen.host, config.listen.port);
+  } catch (err) {
+    logger.error('server.listen_failed', { errorCode: err.code || 'SERVER_ERROR', host: config.listen.host, port: config.listen.port });
+    process.exit(1);
+  }
+  logger.info('server.listen', {
+    host: config.listen.host,
+    port: server.address().port,
+    path: config.path,
+    managementOnly: true,
+    setupRequired: config.setupRequired === true,
+    gatewayPort: config.gateway.port,
   });
 
-  server.listen(config.listen.port, config.listen.host, () => {
-    logger.info('server.listen', {
-      host: config.listen.host,
-      port: server.address().port,
-      path: config.path,
-      setupRequired: config.setupRequired === true,
-    });
-  });
+  if (config.gateway.port > 0) {
+    try {
+      await listenGateway(config.gateway.port);
+      logger.info('gateway.listen', { host: '0.0.0.0', port: config.gateway.port, path: config.path });
+    } catch (err) {
+      logger.error('gateway.listen_failed', {
+        errorCode: err.code || 'GATEWAY_LISTEN_FAILED',
+        port: config.gateway.port,
+      });
+      process.exit(1);
+    }
+  } else {
+    logger.info('gateway.not_listening', { reason: 'first_run_setup_required' });
+  }
 
   let shuttingDown = false;
   const shutdown = (signal) => {
@@ -442,7 +609,10 @@ function main(argv) {
     shuttingDown = true;
     logger.info('server.shutdown', { signal });
     for (const client of wisp.wss.clients) client.close(1001, 'server shutdown');
-    server.close(() => process.exit(0));
+    Promise.all([
+      new Promise((resolve) => server.close(() => resolve())),
+      closeGateway(),
+    ]).finally(() => process.exit(0));
     setTimeout(() => process.exit(1), 5000).unref();
   };
   process.on('SIGINT', () => shutdown('SIGINT'));
@@ -450,12 +620,18 @@ function main(argv) {
 }
 
 if (require.main === module) {
-  try {
-    main(process.argv.slice(2));
-  } catch (err) {
+  main(process.argv.slice(2)).catch((err) => {
     process.stderr.write(`${err.name || 'Error'}: ${err.message}\n`);
     process.exit(1);
-  }
+  });
 }
 
-module.exports = { createGatewayServer, parsePortList, parseSetupTargets, buildSetupToken, buildSetupTargets, SetupError };
+module.exports = {
+  createGatewayServer,
+  parsePortList,
+  parseSetupTargets,
+  parseExternalGatewayPort,
+  buildSetupToken,
+  buildSetupTargets,
+  SetupError,
+};
