@@ -55,10 +55,9 @@
 <body>
   <main>
     <h1>FN Tunnel 网关</h1>
-    <p>本页面是 NAS 本机回环接口（或 SSH 隧道）专用的本地管理页，不是公网隧道入口。</p>
-    <p>隧道入口位于对外网关端口上的 <code>/wisp/</code>。Windows / Android 客户端应连接该对外端口，而不是本地管理端口 18081。</p>
+    <p class="hint">本页面仅 NAS 本机 / SSH 隧道（<code>127.0.0.1:18081</code>）或飞牛应用「打开」可访问；不是隧道入口。</p>
     <div class="status"><span class="dot" id="dot"></span><span id="label">正在检查网关状态…</span></div>
-    <p class="locked">首次安全设置已完成并锁定。本本地管理页不显示、也不允许修改设备密钥、对外网关端口或访问策略；忘记或需要修改时，只能卸载并重新安装应用。对外隧道端口：<code>__GATEWAY_PORT__</code>（仅通过该端口提供隧道；本地管理端口 18081 不是隧道入口）。</p>
+    <p class="locked">首次安全设置已完成并锁定；忘记或修改密钥/端口只能卸载重装。对外隧道端口：<code>__GATEWAY_PORT__</code>（仅 <code>/wisp/</code> 隧道；18081 仅本机管理）。</p>
   </main>
   <script src="index.js" defer></script>
 </body>

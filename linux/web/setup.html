@@ -118,19 +118,7 @@
 <body>
   <main>
     <h1>FN Tunnel 网关 · 首次安全设置</h1>
-    <p>本页面用于首次设置设备密钥、对外网关端口与访问策略。你可以在 NAS 本机或 SSH 隧道中打开 <code>__MANAGEMENT_ADDR__</code>，也可以在飞牛应用中心/桌面点击本应用「打开」进入（经飞牛统一网关，需要 NAS 登录，入口仅管理员可见）。完成首次设置后页面永久锁定：忘记密钥/端口或需要修改时，只能卸载并重新安装应用。</p>
-    <p>管理端口只监听 NAS 本机，不对外暴露。请在 NAS 本机或飞牛应用「打开」进入本页；也可从电脑建立 SSH 隧道（SSH 允许端口转发时），例如
-      <code>ssh -L 18081:127.0.0.1:18081 &lt;NAS用户&gt;@&lt;NAS地址&gt;</code>。fnOS 默认 <code>AllowTcpForwarding no</code> 会拒绝 <code>ssh -L</code>，此时请使用项目工具
-      <code>tools/ssh-management-tunnel.mjs</code> 建立隧道（见 README），然后在浏览器打开 <code>http://127.0.0.1:18081/</code> 完成下面的设置。</p>
-
-    <div class="notice">
-      <strong>安全提示：</strong>请设置仅自己掌握的独立强密钥（至少 16 位，留空则自动生成随机密钥），不要使用公开示例或默认令牌。
-      默认不允许访问任何内网目标；只有下方明确填写的目标网段与端口才会被放行。
-      本地管理端口 <code>__LISTEN_PORT__</code> 仅监听 NAS 本机 <code>__LISTEN_HOST__</code>，不对外提供隧道；
-      请在下方设置<strong>对外网关端口</strong>（1024–65535，不能是 __LISTEN_PORT__），该端口将作为对外连接网关的隧道端口开放监听。
-      请通过飞牛 FN Connect、防火墙或路由器把该对外端口开放/映射给需要连接的客户端，并仅允许可信网络访问；不要把本地管理端口暴露出去，也不要将对外端口无防护地直接暴露到公网。
-      本页面是首次启动时的临时设置入口，请安装后通过飞牛应用「打开」、NAS 本机或 SSH 隧道立即完成设置；18081 仍仅监听 NAS 本机 127.0.0.1，不要对外暴露。
-    </div>
+    <p class="hint">仅 NAS 本机 / SSH 隧道（<code>127.0.0.1:18081</code>）或飞牛应用「打开」可访问；设置后锁定，忘记密钥或端口需卸载并重新安装应用。</p>
 
     <form id="setup-form" autocomplete="off">
       <label for="token">设备密钥（至少 16 位；留空则自动生成随机密钥）</label>
@@ -138,15 +126,15 @@
         <input id="token" name="token" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="至少 16 位独立随机密钥">
         <button id="generate-token" type="button">随机生成</button>
       </div>
-      <p class="hint">Windows / Android 客户端登录时需填写同一个设备密钥；密钥只会在设置成功时显示一次，请立即保存到安全位置。</p>
+      <p class="hint">客户端需填写同一密钥；仅显示一次，请立即保存。</p>
 
       <label for="gateway-port">对外网关端口（1024–65535，不能是 __LISTEN_PORT__；Windows / Android 客户端将连接到此端口）</label>
       <input id="gateway-port" name="gateway_port" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" value="18082">
-      <p class="hint">该端口会在首次设置成功后立即在 NAS 上对外监听（仅提供隧道连接，不提供本页面）。请按需在 FN Connect/防火墙/路由器中为该端口配置映射或访问规则；忘记或需要修改只能卸载重装应用。</p>
+      <p class="hint">设置成功后立即对外监听；请按需在 FN Connect/防火墙/路由器中映射。</p>
 
       <label for="targets">允许访问的目标网段（IP 或 CIDR，每行/逗号分隔；留空表示不允许访问任何内网目标）</label>
       <textarea id="targets" name="targets" spellcheck="false" placeholder="例如：192.168.1.0/24"></textarea>
-      <p class="hint">默认拒绝全部；请只填写确实需要访问的内网目标，不要填写 0.0.0.0/0 或 ::/0。</p>
+      <p class="hint">默认不允许访问任何内网目标；不要填 0.0.0.0/0 或 ::/0。</p>
 
       <label for="tcp-mode">允许的 TCP 端口</label>
       <select id="tcp-mode" name="tcp_mode">
@@ -157,7 +145,7 @@
         <label for="tcp-ports">自定义 TCP 端口（逗号分隔，1–65535）</label>
         <input id="tcp-ports" name="tcp_ports" type="text" inputmode="numeric" spellcheck="false" placeholder="例如：80,443">
       </div>
-      <p class="hint">默认 <code>all</code>；只有选择「自定义端口」时才显示输入框。这些是隧道可访问的内网目标端口，与本地管理端口 18081 无关。</p>
+      <p class="hint">默认 <code>all</code>；只有选择「自定义端口」时才显示输入框。</p>
 
       <label for="udp-mode">允许的 UDP 端口</label>
       <select id="udp-mode" name="udp_mode">
@@ -168,7 +156,7 @@
         <label for="udp-ports">自定义 UDP 端口（逗号分隔，1–65535）</label>
         <input id="udp-ports" name="udp_ports" type="text" inputmode="numeric" spellcheck="false" placeholder="例如：53,5353">
       </div>
-      <p class="hint">默认 <code>all</code>；只有选择「自定义端口」时才显示输入框。</p>
+      <p class="hint">默认 <code>all</code>；仅自定义端口时填写。</p>
 
       <button type="submit" class="primary" id="submit-setup">完成首次设置并锁定</button>
       <div id="error" role="alert" hidden></div>

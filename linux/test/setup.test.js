@@ -212,7 +212,7 @@ test('unified gateway socket serves the setup UI under /app/fn-tunnel-gateway an
     assert.equal(page.status, 200);
     assert.match(page.body, /首次安全设置/);
     assert.match(page.body, /<script src="setup\.js"/);
-    assert.match(page.body, /飞牛应用中心\/桌面点击本应用「打开」/);
+    assert.match(page.body, /仅 NAS 本机 \/ SSH 隧道/);
     const asset = await uiRequest(uiSocket, 'GET', '/app/fn-tunnel-gateway/setup.js');
     assert.equal(asset.status, 200);
     assert.match(asset.body, /fetch\('api\/setup'/);
