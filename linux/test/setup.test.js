@@ -224,6 +224,38 @@ test('unified gateway socket serves the setup UI under /app/fn-tunnel-gateway an
       body: JSON.stringify(body),
     });
     assert.equal(badOrigin.status, 403);
+    // fnOS may forward Host without the web-UI port, or an internal Host plus
+    // X-Forwarded-Host / gateway identity headers. Those must not be rejected;
+    // the empty payload fails later with invalid_setup (400), not bad_origin.
+    const portlessHost = await uiRequest(uiSocket, 'POST', '/app/fn-tunnel-gateway/api/setup', {
+      headers: { 'Content-Type': 'application/json', Host: 'nas.local', Origin: 'http://nas.local:50864' },
+      body: '{}',
+    });
+    assert.equal(portlessHost.status, 400);
+    assert.equal(JSON.parse(portlessHost.body).error, 'invalid_setup');
+    const forwardedHost = await uiRequest(uiSocket, 'POST', '/app/fn-tunnel-gateway/api/setup', {
+      headers: {
+        'Content-Type': 'application/json',
+        Host: 'internal-app',
+        'X-Forwarded-Host': 'nas.example:50864',
+        Origin: 'https://nas.example',
+      },
+      body: '{}',
+    });
+    assert.equal(forwardedHost.status, 400);
+    assert.equal(JSON.parse(forwardedHost.body).error, 'invalid_setup');
+    const gatewayIdentity = await uiRequest(uiSocket, 'POST', '/app/fn-tunnel-gateway/api/setup', {
+      headers: {
+        'Content-Type': 'application/json',
+        Host: 'internal-app',
+        Origin: 'https://fn.example',
+        'X-Trim-Userid': '1000',
+        'X-Trim-Isadmin': 'true',
+      },
+      body: '{}',
+    });
+    assert.equal(gatewayIdentity.status, 400);
+    assert.equal(JSON.parse(gatewayIdentity.body).error, 'invalid_setup');
     const posted = await uiRequest(uiSocket, 'POST', '/app/fn-tunnel-gateway/api/setup', {
       headers: { 'Content-Type': 'application/json', Host: 'nas.local', Origin: 'http://nas.local' },
       body: JSON.stringify(body),

@@ -290,6 +290,44 @@ function splitRawPath(rawUrl) {
   return index === -1 ? value : value.slice(0, index);
 }
 
+function hostnameFromHostHeader(value) {
+  const first = String(value ?? '').split(',')[0].trim().toLowerCase();
+  if (!first) return '';
+  if (first.startsWith('[')) {
+    const end = first.indexOf(']');
+    return end > 0 ? first.slice(1, end) : '';
+  }
+  const colon = first.lastIndexOf(':');
+  return colon > 0 && /^\d+$/.test(first.slice(colon + 1)) ? first.slice(0, colon) : first;
+}
+
+// Browsers send an Origin for setup POSTs. Through the fnOS unified gateway the
+// forwarded Host header may omit the LAN web-UI port (nginx $host) or be an
+// internal name while X-Forwarded-Host / X-Trim-* headers describe the real
+// authenticated request. Compare hostnames (ignoring ports) across those
+// headers, and accept requests that fnOS explicitly marked as gateway-
+// authenticated; a cross-site Origin without fnOS identity headers stays 403.
+function isSetupOriginAllowed(req, viaGateway) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  let parsedOrigin;
+  try { parsedOrigin = new URL(origin); } catch { return false; }
+  const originHost = hostnameFromHostHeader(parsedOrigin.hostname);
+  if (!originHost) return false;
+  const candidates = [];
+  for (const header of ['host', 'x-forwarded-host', 'x-forwarded-server']) {
+    const value = req.headers[header];
+    if (!value) continue;
+    for (const part of String(value).split(',')) {
+      const hostname = hostnameFromHostHeader(part);
+      if (hostname) candidates.push(hostname);
+    }
+  }
+  if (candidates.includes(originHost)) return true;
+  if (viaGateway && (req.headers['x-trim-userid'] || req.headers['x-trim-isadmin'])) return true;
+  return false;
+}
+
 function normalizeUiPrefix(value) {
   let prefix = String(value ?? '').trim();
   if (!prefix) return '';
@@ -365,7 +403,7 @@ function createGatewayServer({
   const indexHtml = () => web.indexHtml
     .replace(/__GATEWAY_PORT__/g, escapeHtml(config.gateway && config.gateway.port > 0 ? config.gateway.port : '—'));
 
-  async function handleSetup(req, res) {
+  async function handleSetup(req, res, { viaGateway = false } = {}) {
     if (!setupRequired()) {
       sendJson(res, 409, {
         ok: false,
@@ -378,14 +416,15 @@ function createGatewayServer({
       sendJson(res, 500, { ok: false, error: 'no_config_path', message: '未提供配置文件路径，无法保存首次设置。' });
       return;
     }
-    const origin = req.headers.origin;
-    if (origin) {
-      let parsedOrigin = null;
-      try { parsedOrigin = new URL(origin); } catch {}
-      if (!parsedOrigin || parsedOrigin.host !== req.headers.host) {
-        sendJson(res, 403, { ok: false, error: 'bad_origin', message: '请求来源不被允许。' });
-        return;
-      }
+    if (!isSetupOriginAllowed(req, viaGateway)) {
+      logger.warn('setup.origin_rejected', {
+        viaGateway,
+        host: req.headers.host || '',
+        forwardedHost: req.headers['x-forwarded-host'] || '',
+        originHost: (() => { try { return new URL(req.headers.origin).hostname; } catch { return ''; } })(),
+      });
+      sendJson(res, 403, { ok: false, error: 'bad_origin', message: '请求来源不被允许。' });
+      return;
     }
     if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
       sendJson(res, 415, { ok: false, error: 'unsupported_media_type', message: '请求必须为 application/json。' });
@@ -494,7 +533,7 @@ function createGatewayServer({
     });
   }
 
-  function serveManagement(req, res, rawPath, prefix = '') {
+  function serveManagement(req, res, rawPath, prefix = '', viaGateway = false) {
     let pathname = rawPath;
     if (prefix && pathname === prefix) {
       res.writeHead(308, { Location: `${prefix}/`, 'Content-Length': 0, 'Cache-Control': 'no-store' });
@@ -509,7 +548,7 @@ function createGatewayServer({
         res.end();
         return;
       }
-      handleSetup(req, res).catch((err) => {
+      handleSetup(req, res, { viaGateway }).catch((err) => {
         logger.error('setup.error', { error: err && err.code ? err.code : 'SETUP_ERROR' });
         if (!res.headersSent) {
           sendJson(res, 500, { ok: false, error: 'internal_error', message: '首次设置失败，请查看网关日志。' });
@@ -564,7 +603,7 @@ function createGatewayServer({
   const normalizedUiPrefix = normalizeUiPrefix(uiPrefix);
   if (uiSocket) {
     gatewayUiServer = http.createServer((req, res) => {
-      serveManagement(req, res, splitRawPath(req.url), normalizedUiPrefix);
+      serveManagement(req, res, splitRawPath(req.url), normalizedUiPrefix, true);
     });
     gatewayUiServer.on('upgrade', (req, socket) => rejectManagementUpgrade(socket));
     gatewayUiServer.on('error', (err) => {
