@@ -275,8 +275,8 @@ test('unified gateway socket serves the setup UI under /app/fn-tunnel-gateway an
     assert.equal(JSON.parse(posted.body).ok, true);
     const locked = await uiRequest(uiSocket, 'GET', '/app/fn-tunnel-gateway/');
     assert.equal(locked.status, 200);
-    assert.match(locked.body, /Initial security setup is complete and locked/);
-    assert.match(locked.body, new RegExp(`External tunnel port: <code>${gatewayPort}</code>`));
+    assert.match(locked.body, /首次安全设置已完成并锁定/);
+    assert.match(locked.body, new RegExp(`对外隧道端口：<code>${gatewayPort}</code>`));
     assert.match(locked.body, /<script src="index\.js"/);
     assert.equal(locked.body.includes('bridge-token'), false);
     const lockedJs = await uiRequest(uiSocket, 'GET', '/app/fn-tunnel-gateway/index.js');
@@ -403,8 +403,8 @@ test('setup stores token + external gateway port + allow-list, locks management 
     // Management page locks immediately, without restarting the process.
     const page = await fetch(`http://127.0.0.1:${srv.port}/`);
     const html = await page.text();
-    assert.match(html, /Initial security setup is complete and locked/);
-    assert.match(html, new RegExp(`External tunnel port: <code>${gatewayPort}</code>`));
+    assert.match(html, /首次安全设置已完成并锁定/);
+    assert.match(html, new RegExp(`对外隧道端口：<code>${gatewayPort}</code>`));
     assert.doesNotMatch(html, /id="setup-form"/);
     assert.equal(html.includes(PRIVATE_TOKEN), false);
     const ready = await fetch(`http://127.0.0.1:${srv.port}/readyz`);

@@ -3,14 +3,14 @@
 本目录是 `fn-tunnel-gateway` 的 **飞牛 fnOS 应用（`.fpk`）工程**：把 [`../linux`](../linux) 网关封装为应用中心可安装的「FN Tunnel 网关」，由 fnOS 托管容器生命周期。`linux/` 目录仍是独立部署方式；两种方式**二选一**，不要同时运行（都占用 `18081` 与容器名 `fn-tunnel-gateway`）。
 
 - 应用名/容器名：`fn-tunnel-gateway`；显示名：FN Tunnel 网关
-- 应用版本：**`1.0.7`**（1.0.1 修复网络审核意见；1.0.2 更新应用说明；1.0.3 安全整改；1.0.4 双监听 + host 网络 + 对外端口；1.0.5 恢复飞牛应用「打开」入口（统一网关）；**1.0.7 修复经统一网关提交首次设置时 Origin/Host 端口差异导致的来源误拒**）
+- 应用版本：**`1.0.8`**（1.0.1 修复网络审核意见；1.0.2 更新应用说明；1.0.3 安全整改；1.0.4 双监听 + host 网络 + 对外端口；1.0.5 恢复飞牛应用「打开」入口（统一网关）；**1.0.8 修复经统一网关提交首次设置时 Origin/Host 端口差异导致的来源误拒**）
 - 镜像：官方 `node:20-alpine`；平台：`all`（本次真机仅 x86_64）
 - 端口：**18081 仅绑定 NAS 本机 `127.0.0.1:18081`**（首次设置/管理，本机或 SSH 隧道），不对外提供隧道；对外网关端口由首次设置页选择（1024–65535，非 18081），设置后以 `0.0.0.0:<port>` 提供 `/wisp/` 隧道
 - 应用入口：`desktop_uidir=ui`、`desktop_applaunchname=fn-tunnel-gateway.main`、`service_port=0`、`checkport=false`；`app/ui/config` 定义飞牛**统一网关**入口（`gatewayPrefix=/app/fn-tunnel-gateway`、`gatewaySocket=app.sock`、`type=iframe`、`url=/app/fn-tunnel-gateway/`、`allUsers=false`、`control.accessPerm=readonly`）。点击应用中心/桌面的「打开」经 fnOS 登录校验后转发到 `/var/apps/fn-tunnel-gateway/target/app.sock`（容器内 `/target/app.sock`），显示首次设置/锁定页。**没有 Docker 快捷访问 18081 或固定隧道端口**；客户端仍手工填写对外网关端口入口
 - 容器网络：**`network_mode: host`**（回环管理 + 运行时选择的外部端口无法用固定 `ports` 实现；不创建 bridge/子网）。容器非 root、`read_only: true`、`cap_drop: ALL`、`no-new-privileges`、tmpfs `/tmp`，无 Docker Socket/`privileged`
 - 配置：共享目录 `fn-tunnel-gateway/config/config.json`（真机 `<存储卷>/@appshare/fn-tunnel-gateway/config/config.json`，`/var/apps/fn-tunnel-gateway/shares/config` 为软链）；首次安装从模板生成（644、无密钥），首次设置后权限 600
 - 安全默认：`devices=[]`、`allowed_targets=[]`、`allow_unsafe_targets=false`、`gateway.port=0`；无默认/公开示例令牌；首次启动 `/readyz=503 setup_required`、无外部监听；设置独立密钥（≥16 位、拒绝公开示例值）、对外网关端口与显式目标/端口后立即生效并锁定；忘记或修改密钥/端口只能卸载重装应用（1.0.4 起卸载钩子删除 `config.json`）
-- 已知限制：飞牛默认 `AllowTcpForwarding no`（标准 `ssh -L` 被拒），仓库提供 `tools/ssh-management-tunnel.mjs`；真实管理员从飞牛界面点击「打开」的可视化交互未自动化验证（后端 Socket 路由全流程已真机验证）；FN Connect/路由器映射所选外部端口需自行配置，未实测公网可达；ARM 未真机；应用商店 1.0.7 复审结果未出
+- 已知限制：飞牛默认 `AllowTcpForwarding no`（标准 `ssh -L` 被拒），仓库提供 `tools/ssh-management-tunnel.mjs`；真实管理员从飞牛界面点击「打开」的可视化交互未自动化验证（后端 Socket 路由全流程已真机验证）；FN Connect/路由器映射所选外部端口需自行配置，未实测公网可达；ARM 未真机；应用商店 1.0.8 复审结果未出
 
 完整安装步骤见 [`../docs/FNOS_APP_INSTALL.md`](../docs/FNOS_APP_INSTALL.md)。
 
@@ -57,7 +57,7 @@ node scripts/build-fpk.mjs            # 未签名调试包
 node scripts/build-fpk.mjs --sign     # 已 fnpack cert import 后生成签名包
 ```
 
-产物：`fnos/dist/fn-tunnel-gateway-<version>.fpk`（未签名）；本版本签名资产为 `fnos/dist/FNConnectTunnel-fnOS-1.0.7.fpk`：**121,781 字节**，SHA-256 `06c0773d2eb5a85bf8b7e19de9f8a2c5d3f8c5e0d64d99e53a556a214478c1b5`，RSA-SHA256 签名（`META-INF/signature.json`、`checksums.json`、`developer.crt`）。也可从 [Releases v1.2.7](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.2.7) 下载。签名/上架见官方[应用签名](https://developer.fnnas.com/docs/quick-started/app-signing/)与[上架应用](https://developer.fnnas.com/docs/quick-started/publish-application/)。
+产物：`fnos/dist/fn-tunnel-gateway-<version>.fpk`（未签名）；本版本签名资产为 `fnos/dist/FNConnectTunnel-fnOS-1.0.8.fpk`：**121,690 字节**，SHA-256 `75ef2f22dce26d729ab0f66852755ebf16383491fd0f9fb260ede2defd0fee34`，RSA-SHA256 签名（`META-INF/signature.json`、`checksums.json`、`developer.crt`）。也可从 [Releases v1.2.8](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.2.8) 下载。签名/上架见官方[应用签名](https://developer.fnnas.com/docs/quick-started/app-signing/)与[上架应用](https://developer.fnnas.com/docs/quick-started/publish-application/)。
 
 - 同步时优先 `npm ci --omit=dev --ignore-scripts` 装入 `ws`；仓库不可达时回退复制 `linux/node_modules`。
 - 不要把私有 `config.json` 复制进 `fnos/`；同步只复制模板，测试断言包内无私有配置与公开示例令牌字面量。
@@ -74,15 +74,15 @@ npm test        # 17 项
 
 ## 已验证范围与已知限制
 
-构建机（Windows、Node 24、fnpack 1.3.4、WSL bash）：`fnpack --nosign`/`--sign` 成功（1.0.7 签名包 121,781 字节，`META-INF` 齐全）；`fnos` 17/17；`linux` 54/54（含统一网关 Socket 测试）；`tests/ssh-management-tunnel.test.mjs` 3/3；Windows 194/194、Android 94/94（已同步双监听集成夹具/客户端提示，未重建二进制）；解包检查无公开示例令牌/无真实令牌。
+构建机（Windows、Node 24、fnpack 1.3.4、WSL bash）：`fnpack --nosign`/`--sign` 成功（1.0.8 签名包 121,690 字节，`META-INF` 齐全）；`fnos` 17/17；`linux` 54/54（含统一网关 Socket 测试）；`tests/ssh-management-tunnel.test.mjs` 3/3；Windows 194/194、Android 94/94（已同步双监听集成夹具/客户端提示，未重建二进制）；解包检查无公开示例令牌/无真实令牌。
 
-真机（fnOS 1.2.1202 x86_64，签名包 1.0.7）：
-- 全新安装 `1.0.7 / running`、`Up (healthy)`、`network_mode=host`、非 root/只读/`cap_drop=ALL`；初始仅 `127.0.0.1:18081`，`readyz=503 setup_required`，模板 `gateway.port=0`、`devices=[]`、`allowed_targets=[]`；Windows 访问 NAS 18081 失败。
+真机（fnOS 1.2.1202 x86_64，签名包 1.0.8）：
+- 全新安装 `1.0.8 / running`、`Up (healthy)`、`network_mode=host`、非 root/只读/`cap_drop=ALL`；初始仅 `127.0.0.1:18081`，`readyz=503 setup_required`，模板 `gateway.port=0`、`devices=[]`、`allowed_targets=[]`；Windows 访问 NAS 18081 失败。
 - `/var/apps/fn-tunnel-gateway/target/app.sock` 由容器创建（应用包用户、660），日志 `ui_socket.listen path=/target/app.sock prefix=/app/fn-tunnel-gateway`；`target/ui/config` 与 `app/ui` 包含统一网关入口。
 - 经 Socket 实测 `/app/fn-tunnel-gateway` 308、`/app/fn-tunnel-gateway/` 首次设置页、相对 `setup.js`/`index.js`、`fetch('api/setup')`；错误 Origin POST 403；合法 POST `/app/fn-tunnel-gateway/api/setup`（旧 23 位密钥、旧三条 RFC1918 all 目标、对外端口 18082）200 并写入权限 600 配置、页面锁定、再次 409；`readyz=ready`、`127.0.0.1:18081` + `0.0.0.0:18082`。
 - 重启容器后 Socket 与双监听恢复（`ui_socket.listen` + `server.listen` + `gateway.listen`），Socket 上锁定页仍可用；Windows 访问 NAS 18081 不可达、18082 可达（HTTP 404）；WS 正确密钥 `STATE READY`、错误/公开示例令牌 403、管理口 WS 404；配置密钥/ACL 与旧配置一致。
-- 卸载 1.0.4/1.0.7：`config.json` 被钩子删除、应用/容器/监听消失；重装 1.0.7 回到首次设置态并重建 Socket。
-- **尚未真机验证**：真实管理员登录后在飞牛界面点击「打开」的可视化交互与首次设置浏览器提交（后端 Socket 路由全流程已验证；验证后已重置为首次设置状态，现在点击「打开」应显示首次设置表单）；应用中心图形界面覆盖升级与商店 1.0.7 复审；FN Connect/路由器把所选对外端口映射到公网；ARM；Windows/Android 真机端到端（客户端旧二进制自动发现 18081 不适用，仍需手工入口/密钥）。
-- 1.0.4 阶段经 SSH helper + 真实无头 Chrome 的首次设置流程仍作为历史验证记录保留在 [v1.2.4 说明](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.2.4)；1.0.7 未重复该浏览器流程，改以 Socket 路线验证。
+- 卸载 1.0.4/1.0.8：`config.json` 被钩子删除、应用/容器/监听消失；重装 1.0.8 回到首次设置态并重建 Socket。
+- **尚未真机验证**：真实管理员登录后在飞牛界面点击「打开」的可视化交互与首次设置浏览器提交（后端 Socket 路由全流程已验证；验证后已重置为首次设置状态，现在点击「打开」应显示首次设置表单）；应用中心图形界面覆盖升级与商店 1.0.8 复审；FN Connect/路由器把所选对外端口映射到公网；ARM；Windows/Android 真机端到端（客户端旧二进制自动发现 18081 不适用，仍需手工入口/密钥）。
+- 1.0.4 阶段经 SSH helper + 真实无头 Chrome 的首次设置流程仍作为历史验证记录保留在 [v1.2.4 说明](https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.2.4)；1.0.8 未重复该浏览器流程，改以 Socket 路线验证。
 
-安装包/测试文件已清理；当前 NAS 运行 1.0.7 并重置为**首次设置状态**（`readyz=503 setup_required`、仅 `127.0.0.1:18081`、Socket 上显示首次设置页）；旧配置 (旧密钥/三条 RFC1918 all 目标/对外端口 18082) 仅在 root 级临时备份中保留供按需恢复。完整操作见 [`../docs/FNOS_APP_INSTALL.md`](../docs/FNOS_APP_INSTALL.md)。
+安装包/测试文件已清理；当前 NAS 运行 1.0.8 并重置为**首次设置状态**（`readyz=503 setup_required`、仅 `127.0.0.1:18081`、Socket 上显示首次设置页）；旧配置 (旧密钥/三条 RFC1918 all 目标/对外端口 18082) 仅在 root 级临时备份中保留供按需恢复。完整操作见 [`../docs/FNOS_APP_INSTALL.md`](../docs/FNOS_APP_INSTALL.md)。

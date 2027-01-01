@@ -1,5 +1,5 @@
 appname=fn-tunnel-gateway
-version=1.0.7
+version=1.0.8
 display_name=FN Tunnel 网关
 desc=免费隧道：本应用通过飞牛 FN Connect 为 Windows / Android 客户端提供免费的内网接入隧道，不额外收费；隧道速率取决于 FN Connect 的速率（以 FN Connect 实际带宽为准）。安装后可在飞牛应用中心/桌面点击「打开」进入首次设置页（经飞牛统一网关，需 NAS 登录；本机/SSH 隧道访问 127.0.0.1:18081 同样可用）；18081 仅绑定 NAS 本机用于首次设置/管理，不对外提供隧道；首次设置时请设置独立设备密钥与新的对外网关端口，并明确填写允许访问的目标网段/端口（默认拒绝全部内网目标），设置完成后页面锁定，忘记或修改密钥/端口只能卸载重装。请通过 FN Connect/防火墙/路由器将对外网关端口开放给客户端，不要将 18081 直接暴露到公网。<br/>Windows 客户端 Release 下载页：<a href="https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.1.0">Windows Release v1.1.0</a><br/>Android App Release 下载页：<a href="https://github.com/qxkbwl/FN_Connect_tunnel/releases/tag/v1.1.0">Android Release v1.1.0</a>
 source=thirdparty
@@ -13,4 +13,4 @@ service_port=0
 checkport=false
 ctl_stop=true
 disable_authorization_path=true
-changelog=1.0.7：首次设置页 TCP/UDP 端口改为选择「全部端口（all，默认）」或「自定义端口」，仅自定义时显示端口输入框；修复填写目标网段后因端口默认留空触发校验报错的问题；保留 1.0.6 来源校验修复与 1.0.5 统一网关「打开」入口/双监听/host 网络/安全默认。
+changelog=1.0.8：锁定后的本机管理状态页、网关状态提示改为中文（标题、说明、运行状态、锁定与对外隧道端口提示）；首次设置页端口 all/自定义、1.0.6 来源校验修复与 1.0.5 统一网关「打开」入口/双监听/host 网络/安全默认保持不变。

@@ -548,12 +548,12 @@ test('staged gateway runtime serves health, ready and landing endpoints', async 
     const readyAfter = await fetch(`http://127.0.0.1:${port}/readyz`);
     assert.deepEqual(await readyAfter.json(), { status: 'ready' });
     const locked = await (await fetch(`http://127.0.0.1:${port}/`)).text();
-    assert.match(locked, /Initial security setup is complete and locked/);
-    assert.match(locked, new RegExp(`External tunnel port: <code>${gatewayPort}</code>`));
+    assert.match(locked, /首次安全设置已完成并锁定/);
+    assert.match(locked, new RegExp(`对外隧道端口：<code>${gatewayPort}</code>`));
     const lockedUi = await uiRequest(uiSocket, 'GET', '/app/fn-tunnel-gateway/');
     assert.equal(lockedUi.status, 200);
-    assert.match(lockedUi.body, /Initial security setup is complete and locked/);
-    assert.match(lockedUi.body, new RegExp(`External tunnel port: <code>${gatewayPort}</code>`));
+    assert.match(lockedUi.body, /首次安全设置已完成并锁定/);
+    assert.match(lockedUi.body, new RegExp(`对外隧道端口：<code>${gatewayPort}</code>`));
     assert.match(lockedUi.body, /<script src="index\.js"/);
     // The external listener is live and only serves tunnel upgrades; it must
     // not expose management endpoints.

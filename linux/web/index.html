@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>FN Tunnel Gateway</title>
+  <title>FN Tunnel 网关</title>
   <style>
     :root {
       color-scheme: light dark;
@@ -33,7 +33,7 @@
       padding: 24px;
       background: var(--bg);
       color: var(--text);
-      font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
     }
     main {
       width: 100%;
@@ -54,11 +54,11 @@
 </head>
 <body>
   <main>
-    <h1>FN Tunnel Gateway</h1>
-    <p>This local management page is only reachable on the NAS loopback interface or through an SSH tunnel. It is not a public tunnel endpoint.</p>
-    <p>The tunnel endpoint is <code>/wisp/</code> on the external gateway port shown below. Windows / Android clients connect to that external port, not to management port 18081.</p>
-    <div class="status"><span class="dot" id="dot"></span><span id="label">checking gateway status...</span></div>
-    <p class="locked">Initial security setup is complete and locked. This local management page does not show or allow changing the device key, external gateway port or access policy. To forget or change them, uninstall and reinstall the app. External tunnel port: <code>__GATEWAY_PORT__</code> (listen only via that port; local management port 18081 is not a tunnel endpoint).</p>
+    <h1>FN Tunnel 网关</h1>
+    <p>本页面是 NAS 本机回环接口（或 SSH 隧道）专用的本地管理页，不是公网隧道入口。</p>
+    <p>隧道入口位于对外网关端口上的 <code>/wisp/</code>。Windows / Android 客户端应连接该对外端口，而不是本地管理端口 18081。</p>
+    <div class="status"><span class="dot" id="dot"></span><span id="label">正在检查网关状态…</span></div>
+    <p class="locked">首次安全设置已完成并锁定。本本地管理页不显示、也不允许修改设备密钥、对外网关端口或访问策略；忘记或需要修改时，只能卸载并重新安装应用。对外隧道端口：<code>__GATEWAY_PORT__</code>（仅通过该端口提供隧道；本地管理端口 18081 不是隧道入口）。</p>
   </main>
   <script src="index.js" defer></script>
 </body>
