@@ -118,8 +118,8 @@
 <body>
   <main>
     <h1>FN Tunnel 网关 · 首次安全设置</h1>
-    <p>本页面仅在 NAS 本机管理地址 <code>__MANAGEMENT_ADDR__</code> 提供，用于首次设置设备密钥、对外网关端口与访问策略。完成首次设置后页面永久锁定：忘记密钥/端口或需要修改时，只能卸载并重新安装应用。</p>
-    <p>管理端口只监听 NAS 本机，不对外暴露。请在 NAS 本机打开 <code>http://127.0.0.1:18081/</code>；从电脑访问时，在 SSH 允许端口转发的情况下建立隧道，例如
+    <p>本页面用于首次设置设备密钥、对外网关端口与访问策略。你可以在 NAS 本机或 SSH 隧道中打开 <code>__MANAGEMENT_ADDR__</code>，也可以在飞牛应用中心/桌面点击本应用「打开」进入（经飞牛统一网关，需要 NAS 登录，入口仅管理员可见）。完成首次设置后页面永久锁定：忘记密钥/端口或需要修改时，只能卸载并重新安装应用。</p>
+    <p>管理端口只监听 NAS 本机，不对外暴露。请在 NAS 本机或飞牛应用「打开」进入本页；也可从电脑建立 SSH 隧道（SSH 允许端口转发时），例如
       <code>ssh -L 18081:127.0.0.1:18081 &lt;NAS用户&gt;@&lt;NAS地址&gt;</code>。fnOS 默认 <code>AllowTcpForwarding no</code> 会拒绝 <code>ssh -L</code>，此时请使用项目工具
       <code>tools/ssh-management-tunnel.mjs</code> 建立隧道（见 README），然后在浏览器打开 <code>http://127.0.0.1:18081/</code> 完成下面的设置。</p>
 
@@ -129,7 +129,7 @@
       本地管理端口 <code>__LISTEN_PORT__</code> 仅监听 NAS 本机 <code>__LISTEN_HOST__</code>，不对外提供隧道；
       请在下方设置<strong>对外网关端口</strong>（1024–65535，不能是 __LISTEN_PORT__），该端口将作为对外连接网关的隧道端口开放监听。
       请通过飞牛 FN Connect、防火墙或路由器把该对外端口开放/映射给需要连接的客户端，并仅允许可信网络访问；不要把本地管理端口暴露出去，也不要将对外端口无防护地直接暴露到公网。
-      本页面是首次启动时的本机临时入口，请安装后通过 NAS 本机/SSH 隧道立即完成设置。
+      本页面是首次启动时的临时设置入口，请安装后通过飞牛应用「打开」、NAS 本机或 SSH 隧道立即完成设置；18081 仍仅监听 NAS 本机 127.0.0.1，不要对外暴露。
     </div>
 
     <form id="setup-form" autocomplete="off">
@@ -172,6 +172,6 @@
 
     <footer>FN Tunnel Gateway · 首次启动安全设置</footer>
   </main>
-  <script src="/setup.js" defer></script>
+  <script src="setup.js" defer></script>
 </body>
 </html>

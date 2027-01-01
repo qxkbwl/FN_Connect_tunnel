@@ -1,0 +1,17 @@
+{
+  ".url": {
+    "fn-tunnel-gateway.main": {
+      "title": "FN Tunnel 网关",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/fn-tunnel-gateway",
+      "gatewaySocket": "app.sock",
+      "url": "/app/fn-tunnel-gateway/",
+      "allUsers": false,
+      "control": {
+        "accessPerm": "readonly"
+      }
+    }
+  }
+}

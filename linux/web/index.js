@@ -1,7 +1,7 @@
 'use strict';
 
 (function () {
-  fetch('/healthz', { cache: 'no-store' })
+  fetch('healthz', { cache: 'no-store' })
     .then(function (r) { return r.json(); })
     .then(function (body) {
       var ok = body && body.status === 'ok';

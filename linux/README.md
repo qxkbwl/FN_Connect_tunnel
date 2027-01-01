@@ -206,12 +206,24 @@ External gateway listener (`0.0.0.0:<gateway.port>`, only after setup):
 - `GET /wisp/` - WebSocket upgrade (after auth, device authorization and origin checks)
 - any other request - `404 not found` (no management page, setup API or health endpoint).
 
+For the fnOS application, the same management UI/API can also be exposed on a
+Unix domain socket for fnOS's authenticated **unified gateway** by setting
+`FN_GATEWAY_SOCKET=/target/app.sock` and `FN_GATEWAY_PREFIX=/app/fn-tunnel-gateway`. The
+gateway then listens on that socket (mode 660, replacing only a stale socket)
+and accepts the `/app/fn-tunnel-gateway/...` prefix (or requests with the prefix already
+stripped); `/app/fn-tunnel-gateway` without the trailing slash redirects 308 to
+`/app/fn-tunnel-gateway/`. Pages use relative asset/API URLs so they work both at `/` on
+the loopback port and behind the unified-gateway prefix. fnOS handles NAS login
+and its app entry is restricted to administrators; TCP port `18081` stays
+loopback-only. The fnOS compose mounts `${TRIM_APPDEST}` at `/target:rw` solely
+for `app.sock` and re-mounts packaged subdirectories read-only.
+
 ## Test
 
 ```sh
 cd linux
 npm install
-npm test        # node --test (53 tests)
+npm test        # node --test (54 tests)
 ```
 
 Additional management-tunnel helper tests run from the repository root:

@@ -2,7 +2,9 @@ services:
   gateway:
     # Official multi-arch Node.js image so no private registry image is required.
     # Source is mounted read-only from the installed app package; config share is
-    # writable for the one-time setup persisted in config.json.
+    # writable for the one-time setup persisted in config.json. The app target
+    # root is writable solely so the container can create the fnOS unified-gateway
+    # socket app.sock; the packaged subdirectories are re-mounted read-only.
     image: node:20-alpine
     container_name: fn-tunnel-gateway
     restart: unless-stopped
@@ -21,9 +23,21 @@ services:
     environment:
       NODE_ENV: production
       TZ: "${TRIM_SYS_TIMEZONE:-Asia/Shanghai}"
+      # fnOS unified gateway entry (/app/fn-tunnel-gateway -> target/app.sock). This lets
+      # the app card's "open" action show the first-run/locked page while TCP
+      # port 18081 stays loopback-only.
+      FN_GATEWAY_SOCKET: /target/app.sock
+      FN_GATEWAY_PREFIX: /app/fn-tunnel-gateway
     volumes:
       - "${TRIM_APPDEST}/gateway:/app:ro"
       - "${TRIM_DATA_SHARE_PATHS:-/var/apps/fn-tunnel-gateway/shares/config}:/app/config:rw"
+      - "${TRIM_APPDEST}:/target:rw"
+      # Keep the packaged app code and lifecycle inputs immutable inside the
+      # container even though the target root itself must be writable for app.sock.
+      - "${TRIM_APPDEST}/gateway:/target/gateway:ro"
+      - "${TRIM_APPDEST}/docker:/target/docker:ro"
+      - "${TRIM_APPDEST}/ui:/target/ui:ro"
+      - "${TRIM_APPDEST}/config:/target/config:ro"
     read_only: true
     tmpfs:
       - /tmp

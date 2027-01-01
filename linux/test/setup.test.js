@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
@@ -50,12 +51,22 @@ function getFreePort(host = '127.0.0.1') {
   });
 }
 
-async function startServer(configPath) {
+async function startServer(configPath, options = {}) {
   const config = loadConfig(configPath);
-  const { server, gatewayServer, listenGateway, closeGateway, acl } = createGatewayServer({
+  const {
+    server,
+    gatewayServer,
+    listenGateway,
+    closeGateway,
+    listenUiSocket,
+    closeUiSocket,
+    acl,
+  } = createGatewayServer({
     config,
     logger: createLogger({ level: 'error', version: 'test' }),
     configPath,
+    uiSocket: options.uiSocket || '',
+    uiPrefix: options.uiPrefix,
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
@@ -63,13 +74,33 @@ async function startServer(configPath) {
     port,
     gatewayServer,
     listenGateway,
+    listenUiSocket,
+    closeUiSocket,
     acl,
     async close() {
+      await closeUiSocket();
       await new Promise((resolve) => server.close(resolve));
       await closeGateway();
       fs.rmSync(path.dirname(configPath), { recursive: true, force: true });
     },
   };
+}
+
+function uiRequest(socketPath, method, requestPath, { headers = {}, body = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ socketPath, method, path: requestPath, headers }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        body: Buffer.concat(chunks).toString('utf8'),
+      }));
+    });
+    req.on('error', reject);
+    if (body !== null) req.write(body);
+    req.end();
+  });
 }
 
 async function postSetup(port, body, headers = {}) {
@@ -122,12 +153,12 @@ test('first-run setup page is served on the local management listener when uncon
     assert.match(html, /至少 16 位/);
     assert.match(html, /随机生成/);
     assert.match(html, /默认不允许访问任何内网目标/);
-    assert.match(html, /管理地址 <code>127\.0\.0\.1:18081<\/code>/);
+    assert.match(html, /<code>127\.0\.0\.1:18081<\/code>/);
     assert.match(html, /对外网关端口/);
     assert.match(html, /id="gateway-port"/);
     assert.match(html, /不能是 <code>18081<\/code>|不能是 __LISTEN_PORT__|不能是 18081/);
     assert.match(html, /卸载并重新安装应用/);
-    assert.match(html, /<script src="\/setup\.js"/);
+    assert.match(html, /<script src="setup\.js"/);
     assert.equal(html.includes('__LISTEN_PORT__'), false, 'management port placeholder must be rendered');
     assert.equal(html.includes('__MANAGEMENT_ADDR__'), false, 'management address placeholder must be rendered');
 
@@ -146,6 +177,69 @@ test('first-run setup page is served on the local management listener when uncon
     const onManagement = await wsAttempt(srv.port, PRIVATE_TOKEN);
     assert.equal(onManagement.outcome, 'http');
     assert.equal(onManagement.status, 404);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('unified gateway socket serves the setup UI under /app/fn-tunnel-gateway and completes setup', async () => {
+  const { configPath, dir } = makeConfig();
+  const gatewayPort = await getFreePort();
+  const uiSocket = process.platform === 'win32'
+    ? `\\\\.\\pipe\\fn-ui-test-${process.pid}-${Date.now()}`
+    : path.join(dir, 'app.sock');
+  const srv = await startServer(configPath, { uiSocket, uiPrefix: '/app/fn-tunnel-gateway' });
+  try {
+    await srv.listenUiSocket();
+    // The entry URL has a trailing slash; a request without it redirects there
+    // so relative asset/API URLs resolve under /app/fn-tunnel-gateway/.
+    const redirect = await uiRequest(uiSocket, 'GET', '/app/fn-tunnel-gateway');
+    assert.equal(redirect.status, 308);
+    assert.equal(redirect.headers.location, '/app/fn-tunnel-gateway/');
+
+    const page = await uiRequest(uiSocket, 'GET', '/app/fn-tunnel-gateway/');
+    assert.equal(page.status, 200);
+    assert.match(page.body, /首次安全设置/);
+    assert.match(page.body, /<script src="setup\.js"/);
+    assert.match(page.body, /飞牛应用中心\/桌面点击本应用「打开」/);
+    const asset = await uiRequest(uiSocket, 'GET', '/app/fn-tunnel-gateway/setup.js');
+    assert.equal(asset.status, 200);
+    assert.match(asset.body, /fetch\('api\/setup'/);
+    // A gateway/proxy that strips the prefix before forwarding is tolerated.
+    const stripped = await uiRequest(uiSocket, 'GET', '/setup.js');
+    assert.equal(stripped.status, 200);
+    assert.match(stripped.body, /fetch\('api\/setup'/);
+    const missing = await uiRequest(uiSocket, 'GET', '/app/fn-tunnel-gateway/does-not-exist');
+    assert.equal(missing.status, 404);
+
+    const body = {
+      token: PRIVATE_TOKEN,
+      gatewayPort,
+      targets: '192.168.50.0/24',
+      tcpPorts: '443',
+      udpPorts: '',
+    };
+    const badOrigin = await uiRequest(uiSocket, 'POST', '/app/fn-tunnel-gateway/api/setup', {
+      headers: { 'Content-Type': 'application/json', Host: 'nas.local', Origin: 'http://evil.test' },
+      body: JSON.stringify(body),
+    });
+    assert.equal(badOrigin.status, 403);
+    const posted = await uiRequest(uiSocket, 'POST', '/app/fn-tunnel-gateway/api/setup', {
+      headers: { 'Content-Type': 'application/json', Host: 'nas.local', Origin: 'http://nas.local' },
+      body: JSON.stringify(body),
+    });
+    assert.equal(posted.status, 200, posted.body);
+    assert.equal(JSON.parse(posted.body).ok, true);
+    const locked = await uiRequest(uiSocket, 'GET', '/app/fn-tunnel-gateway/');
+    assert.equal(locked.status, 200);
+    assert.match(locked.body, /Initial security setup is complete and locked/);
+    assert.match(locked.body, new RegExp(`External tunnel port: <code>${gatewayPort}</code>`));
+    assert.match(locked.body, /<script src="index\.js"/);
+    assert.equal(locked.body.includes('bridge-token'), false);
+    const lockedJs = await uiRequest(uiSocket, 'GET', '/app/fn-tunnel-gateway/index.js');
+    assert.equal(lockedJs.status, 200);
+    assert.match(lockedJs.body, /fetch\('healthz'/);
+    assert.equal(srv.gatewayServer.listening, true);
   } finally {
     await srv.close();
   }

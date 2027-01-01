@@ -40,7 +40,7 @@
     errorBox.hidden = true;
     submitBtn.disabled = true;
     submitBtn.textContent = '正在保存并锁定…';
-    fetch('/api/setup', {
+    fetch('api/setup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -94,7 +94,7 @@
   });
 
   openStatus.addEventListener('click', function () {
-    window.location.assign('/');
+    window.location.reload();
   });
 
   tokenInput.focus();

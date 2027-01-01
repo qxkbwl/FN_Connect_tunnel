@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import http from 'node:http';
 import {
   cpSync,
   existsSync,
@@ -120,6 +121,23 @@ function getFreePort() {
   });
 }
 
+function uiRequest(socketPath, method, requestPath, { headers = {}, body = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ socketPath, method, path: requestPath, headers }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        body: Buffer.concat(chunks).toString('utf8'),
+      }));
+    });
+    req.on('error', reject);
+    if (body !== null) req.write(body);
+    req.end();
+  });
+}
+
 async function stopChild(child) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   child.kill('SIGTERM');
@@ -160,14 +178,14 @@ test('manifest describes an installable fnOS app for the existing gateway', () =
   assert.match(manifest.version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
   assert.equal(manifest.source, 'thirdparty');
   assert.equal(manifest.platform, 'all');
-  // Two-listener design: 18081 is loopback-only management, the public port is
-  // chosen at first-run setup. There is no fixed host service port or remote
-  // desktop UI entry; checkport must be false and desktop registration omitted.
-  assert.equal(manifest.service_port, undefined);
+  // No fixed host service port: service_port=0 selects the fnOS unified
+  // gateway entry instead of a TCP port; the external tunnel port is chosen
+  // at first-run setup and 18081 stays loopback-only.
+  assert.equal(manifest.service_port, '0');
   assert.equal(manifest.checkport, 'false');
   assert.equal(manifest.ctl_stop, 'true');
-  assert.equal(manifest.desktop_uidir, undefined);
-  assert.equal(manifest.desktop_applaunchname, undefined);
+  assert.equal(manifest.desktop_uidir, 'ui');
+  assert.equal(manifest.desktop_applaunchname, 'fn-tunnel-gateway.main');
   assert.match(manifest.maintainer_url, /^https:\/\//);
   // The fnOS app must never depend on a private image registry or wizard.
   assert.equal(manifest.install_dep_apps, undefined);
@@ -184,14 +202,32 @@ test('manifest describes an installable fnOS app for the existing gateway', () =
   assert.match(manifest.desc, /对外网关端口/);
   assert.match(manifest.desc, /卸载重装/);
   assert.match(manifest.desc, /不要将 18081 直接暴露到公网/);
+  assert.match(manifest.desc, /点击「打开」进入首次设置页/);
+  assert.match(manifest.desc, /飞牛统一网关/);
   assert.equal(manifest.desc.includes('fn-nogipq'), false, 'description must not contain the retired public demo token');
 });
 
-test('app has no remote desktop entry because 18081 is local management only', () => {
-  assert.equal(existsSync(join(APP_ROOT, 'app', 'ui')), false, 'no LAN-accessible desktop UI entry may ship');
-  assert.equal(manifest.service_port, undefined);
-  assert.equal(manifest.desktop_uidir, undefined);
-  assert.equal(manifest.desktop_applaunchname, undefined);
+test('app entry opens the setup page through the fnOS unified gateway, not a LAN TCP port', () => {
+  const uiDir = join(APP_ROOT, 'app', 'ui');
+  const uiConfigPath = join(uiDir, 'config');
+  assert.ok(existsSync(uiConfigPath), 'app/ui/config must define the fnOS app entry');
+  const uiConfig = JSON.parse(readFileSync(uiConfigPath, 'utf8'));
+  const entry = uiConfig['.url'][manifest.desktop_applaunchname];
+  assert.ok(entry, 'desktop_applaunchname must match an entry in app/ui/config');
+  assert.equal(entry.type, 'iframe');
+  assert.equal(entry.protocol, '');
+  assert.equal(entry.gatewayPrefix, '/app/fn-tunnel-gateway');
+  assert.equal(entry.gatewaySocket, 'app.sock');
+  assert.equal(entry.url, '/app/fn-tunnel-gateway/');
+  assert.equal(entry.allUsers, false, 'entry must be restricted to administrators');
+  assert.equal(entry.accessPerm, undefined);
+  assert.equal(entry.control.accessPerm, 'readonly');
+  assert.equal(entry.port, undefined, 'entry must not expose a LAN TCP port');
+  for (const size of [64, 256]) {
+    assert.ok(existsSync(join(uiDir, 'images', `icon_${size}.png`)), `app/ui icon_${size}.png must exist`);
+  }
+  assert.equal(manifest.desktop_uidir, 'ui');
+  assert.equal(manifest.service_port, '0');
   assert.equal(manifest.checkport, 'false');
 });
 
@@ -226,6 +262,16 @@ test('compose keeps the original container identity, host-network listeners and 
   assert.match(composeText, /^\s*-\s*\/tmp\s*$/m);
   assert.match(composeText, /^\s*user:\s*"\$\{TRIM_UID:-1000\}:\$\{TRIM_GID:-1000\}"\s*$/m);
   assert.match(composeText, /"\$\{TRIM_APPDEST\}\/gateway:\/app:ro"/);
+  assert.match(composeText, /"\$\{TRIM_APPDEST\}:\/target:rw"/, 'target root is writable for the unified-gateway socket');
+  for (const ro of ['gateway', 'docker', 'ui', 'config']) {
+    assert.match(
+      composeText,
+      new RegExp(`"\\$\\{TRIM_APPDEST\\}\\/${ro}:\\/target\\/${ro}:ro"`),
+      `packaged ${ro}/ must stay read-only inside the container`,
+    );
+  }
+  assert.match(composeText, /FN_GATEWAY_SOCKET:\s*\/target\/app\.sock/);
+  assert.match(composeText, /FN_GATEWAY_PREFIX:\s*\/app\/fn-tunnel-gateway/);
   assert.match(
     composeText,
     new RegExp(`\\$\\{TRIM_DATA_SHARE_PATHS:-/var/apps/${containerName}/shares/config\\}:/app/config:rw`),
@@ -254,6 +300,8 @@ test('fnOS package icons have the required sizes and stay under 1 MB', () => {
   const expected = [
     [join(APP_ROOT, 'ICON.PNG'), 64, 64],
     [join(APP_ROOT, 'ICON_256.PNG'), 256, 256],
+    [join(APP_ROOT, 'app', 'ui', 'images', 'icon_64.png'), 64, 64],
+    [join(APP_ROOT, 'app', 'ui', 'images', 'icon_256.png'), 256, 256],
   ];
   for (const [path, width, height] of expected) {
     assert.ok(existsSync(path), `${path} must exist`);
@@ -411,11 +459,15 @@ test('staged gateway runtime serves health, ready and landing endpoints', async 
     config.logging = { level: 'error' };
     const configPath = join(temp, 'config.json');
     writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+    const uiSocket = process.platform === 'win32'
+      ? `\\\\.\\pipe\\fnos-ui-test-${process.pid}-${Date.now()}`
+      : join(temp, 'app.sock');
     child = spawn(
       process.execPath,
       [join(APP_ROOT, 'app', 'gateway', 'src', 'server.js'), '--config', configPath],
       {
-      stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, FN_GATEWAY_SOCKET: uiSocket, FN_GATEWAY_PREFIX: '/app/fn-tunnel-gateway' },
       },
     );
     let stderr = '';
@@ -451,10 +503,30 @@ test('staged gateway runtime serves health, ready and landing endpoints', async 
     assert.match(setupHtml, /默认不允许访问任何内网目标/);
     assert.match(setupHtml, /对外网关端口/);
     assert.match(setupHtml, /id="gateway-port"/);
+    // The fnOS "open app" entry uses the unified gateway socket and the
+    // /app/fn-tunnel-gateway prefix; assets and API calls must stay under that prefix.
+    let uiSetup = null;
+    const uiDeadline = Date.now() + 8000;
+    while (Date.now() < uiDeadline) {
+      try {
+        uiSetup = await uiRequest(uiSocket, 'GET', '/app/fn-tunnel-gateway/');
+        if (uiSetup.status === 200) break;
+        uiSetup = null;
+      } catch {
+        // socket not ready yet
+      }
+      await new Promise((resolveWait) => setTimeout(resolveWait, 150));
+    }
+    assert.ok(uiSetup, 'unified gateway UI socket must serve the app entry');
+    assert.equal(uiSetup.status, 200);
+    assert.match(uiSetup.body, /首次安全设置/);
+    assert.match(uiSetup.body, /<script src="setup\.js"/);
+    const uiAsset = await uiRequest(uiSocket, 'GET', '/app/fn-tunnel-gateway/setup.js');
+    assert.equal(uiAsset.status, 200);
+    assert.match(uiAsset.body, /fetch\('api\/setup'/);
     const gatewayPort = await getFreePort();
-    const setupResponse = await fetch(`http://127.0.0.1:${port}/api/setup`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+    const setupResponse = await uiRequest(uiSocket, 'POST', '/app/fn-tunnel-gateway/api/setup', {
+      headers: { 'Content-Type': 'application/json', Host: 'nas.local', Origin: 'http://nas.local' },
       body: JSON.stringify({
         token: 'fnos-test-private-token-2026-0001',
         gatewayPort,
@@ -464,7 +536,7 @@ test('staged gateway runtime serves health, ready and landing endpoints', async 
       }),
     });
     assert.equal(setupResponse.status, 200);
-    const setupBody = await setupResponse.json();
+    const setupBody = JSON.parse(setupResponse.body);
     assert.equal(setupBody.ok, true);
     assert.equal(setupBody.token, 'fnos-test-private-token-2026-0001');
     assert.deepEqual(setupBody.gateway, { host: '0.0.0.0', port: gatewayPort });
@@ -473,6 +545,11 @@ test('staged gateway runtime serves health, ready and landing endpoints', async 
     const locked = await (await fetch(`http://127.0.0.1:${port}/`)).text();
     assert.match(locked, /Initial security setup is complete and locked/);
     assert.match(locked, new RegExp(`External tunnel port: <code>${gatewayPort}</code>`));
+    const lockedUi = await uiRequest(uiSocket, 'GET', '/app/fn-tunnel-gateway/');
+    assert.equal(lockedUi.status, 200);
+    assert.match(lockedUi.body, /Initial security setup is complete and locked/);
+    assert.match(lockedUi.body, new RegExp(`External tunnel port: <code>${gatewayPort}</code>`));
+    assert.match(lockedUi.body, /<script src="index\.js"/);
     // The external listener is live and only serves tunnel upgrades; it must
     // not expose management endpoints.
     const external = await fetch(`http://127.0.0.1:${gatewayPort}/healthz`);
@@ -736,9 +813,12 @@ test('fnpack builds an .fpk that contains the gateway, UI and lifecycle scripts'
   const packedManifest = run('tar', ['-xOf', artifact, 'manifest']).stdout;
   assert.match(packedManifest, new RegExp(`^appname\\s*=\\s*${manifest.appname}$`, 'm'));
   assert.match(packedManifest, new RegExp(`^version\\s*=\\s*${manifest.version.replace(/\./g, '\\.')}$`, 'm'));
-  assert.doesNotMatch(packedManifest, /^service_port\s*=/m, 'no fixed host service_port: external port is chosen at setup');
+  assert.match(packedManifest, /^service_port\s*=\s*0$/m, 'service_port=0 selects the unified gateway entry, not a fixed TCP port');
   assert.match(packedManifest, /^checkport\s*=\s*false$/m);
   assert.match(packedManifest, /^platform\s*=\s*all$/m);
+  assert.match(packedManifest, /^desktop_uidir\s*=\s*ui$/m);
+  const packedLaunchLine = packedManifest.split(/\r?\n/).find((line) => line.startsWith('desktop_applaunchname')) || '';
+  assert.equal(packedLaunchLine.slice(packedLaunchLine.indexOf('=') + 1).trim(), manifest.desktop_applaunchname);
 
   const temp = mkdtempSync(join(tmpdir(), 'fnos-fpk-'));
   try {
@@ -748,6 +828,9 @@ test('fnpack builds an .fpk that contains the gateway, UI and lifecycle scripts'
     assert.equal(run('tar', ['-xzf', join(temp, 'app.tgz'), '-C', appExtract]).status, 0);
     for (const required of [
       'docker/docker-compose.yaml',
+      'ui/config',
+      'ui/images/icon_64.png',
+      'ui/images/icon_256.png',
       'gateway/src/server.js',
       'gateway/web/index.html',
       'gateway/web/index.js',
@@ -763,7 +846,13 @@ test('fnpack builds an .fpk that contains the gateway, UI and lifecycle scripts'
     ]) {
       assert.ok(existsSync(join(appExtract, required)), `app.tgz must contain ${required}`);
     }
-    assert.equal(existsSync(join(appExtract, 'ui')), false, 'no remote desktop entry may be packaged');
+    const packedUi = JSON.parse(readFileSync(join(appExtract, 'ui', 'config'), 'utf8'));
+    const packedUiEntry = packedUi['.url']['fn-tunnel-gateway.main'];
+    assert.equal(packedUiEntry.gatewayPrefix, '/app/fn-tunnel-gateway');
+    assert.equal(packedUiEntry.gatewaySocket, 'app.sock');
+    assert.equal(packedUiEntry.url, '/app/fn-tunnel-gateway/');
+    assert.equal(packedUiEntry.type, 'iframe');
+    assert.equal(packedUiEntry.port, undefined);
     assert.ok(!existsSync(join(appExtract, 'gateway', 'config.json')), 'no private config in package');
     assert.ok(existsSync(join(appExtract, 'gateway', 'config')), 'gateway/config mount point dir must be packaged');
     assert.deepEqual(
@@ -777,6 +866,10 @@ test('fnpack builds an .fpk that contains the gateway, UI and lifecycle scripts'
     assert.match(packedCompose, new RegExp(`container_name:\\s*${containerName}`));
     assert.match(packedCompose, /^\s*network_mode:\s*host\s*$/m);
     assert.doesNotMatch(packedCompose, /^\s*ports:\s*$/m);
+    assert.match(packedCompose, /FN_GATEWAY_SOCKET:\s*\/target\/app\.sock/);
+    assert.match(packedCompose, /"\$\{TRIM_APPDEST\}:\/target:rw"/);
+    assert.match(packedCompose, /"\$\{TRIM_APPDEST\}\/gateway:\/target\/gateway:ro"/);
+    assert.match(packedCompose, /"\$\{TRIM_APPDEST\}\/docker:\/target\/docker:ro"/);
     const packedEntry = readFileSync(join(appExtract, 'gateway', 'fnos-entrypoint.sh'), 'utf8');
     assert.match(packedEntry, /FN_APP_DIR:-\/app/);
     assert.match(packedEntry, /exec node "\$APP_DIR\/src\/server\.js" --config "\$CONFIG_FILE"/);

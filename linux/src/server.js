@@ -25,6 +25,7 @@ const SETUP_BODY_LIMIT = 16 * 1024;
 const SETUP_DEVICE_ID = 'dev-main';
 const MAX_SETUP_TARGETS = 64;
 const MANAGEMENT_PORT_FORBIDDEN = 18081;
+const DEFAULT_UI_PREFIX = '/app/fn-tunnel-gateway';
 const PAGE_CSP = "default-src 'self'; style-src 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'";
 
 class SetupError extends Error {
@@ -283,7 +284,27 @@ function formatListen(host, port) {
   return host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`;
 }
 
-function createGatewayServer({ config, logger, configPath = null }) {
+function splitRawPath(rawUrl) {
+  const value = String(rawUrl || '/');
+  const index = value.indexOf('?');
+  return index === -1 ? value : value.slice(0, index);
+}
+
+function normalizeUiPrefix(value) {
+  let prefix = String(value ?? '').trim();
+  if (!prefix) return '';
+  if (!prefix.startsWith('/')) prefix = `/${prefix}`;
+  if (prefix.length > 1 && prefix.endsWith('/')) prefix = prefix.slice(0, -1);
+  return prefix;
+}
+
+function createGatewayServer({
+  config,
+  logger,
+  configPath = null,
+  uiSocket = '',
+  uiPrefix = DEFAULT_UI_PREFIX,
+} = {}) {
   const aclState = { current: createAcl(config.policy) };
   // Sessions hold this stable view; a successful first-run setup swaps the
   // underlying ACL so the new allow-list applies without restarting the process.
@@ -473,8 +494,14 @@ function createGatewayServer({ config, logger, configPath = null }) {
     });
   }
 
-  const server = http.createServer((req, res) => {
-    const pathname = (req.url || '/').split('?')[0];
+  function serveManagement(req, res, rawPath, prefix = '') {
+    let pathname = rawPath;
+    if (prefix && pathname === prefix) {
+      res.writeHead(308, { Location: `${prefix}/`, 'Content-Length': 0, 'Cache-Control': 'no-store' });
+      res.end();
+      return;
+    }
+    if (prefix && pathname.startsWith(`${prefix}/`)) pathname = pathname.slice(prefix.length);
     const method = req.method || 'GET';
     if (pathname === '/api/setup') {
       if (method !== 'POST') {
@@ -522,12 +549,92 @@ function createGatewayServer({ config, logger, configPath = null }) {
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': 10 });
         res.end('not found\n');
     }
-  });
+  }
+
+  const server = http.createServer((req, res) => serveManagement(req, res, splitRawPath(req.url)));
   // The management port is intentionally loopback-only and must never accept
   // tunnel WebSocket traffic; upgrades on it are rejected.
   server.on('upgrade', (req, socket) => rejectManagementUpgrade(socket));
 
-  return { server, gatewayServer, listenGateway, closeGateway, wisp, acl };
+  // Optional fnOS unified-gateway listener (Unix domain socket). fnOS serves
+  // the authenticated app entry /app/fn-tunnel-gateway/ and forwards it to this socket,
+  // so the "open app" button works without exposing TCP management port 18081
+  // to the LAN. Requests may arrive with the gateway prefix intact or stripped.
+  let gatewayUiServer = null;
+  const normalizedUiPrefix = normalizeUiPrefix(uiPrefix);
+  if (uiSocket) {
+    gatewayUiServer = http.createServer((req, res) => {
+      serveManagement(req, res, splitRawPath(req.url), normalizedUiPrefix);
+    });
+    gatewayUiServer.on('upgrade', (req, socket) => rejectManagementUpgrade(socket));
+    gatewayUiServer.on('error', (err) => {
+      logger.error('ui_socket.server_error', { errorCode: err.code || 'UI_SOCKET_SERVER_ERROR' });
+    });
+  }
+
+  function listenUiSocket() {
+    if (!gatewayUiServer) return Promise.resolve(null);
+    if (process.platform === 'win32') {
+      // Windows has no filesystem Unix sockets; Node exposes named pipes via
+      // the \\\\.\\pipe\\ path form. Production runs on Linux/fnOS only, but
+      // this keeps the gateway UI route testable on Windows development hosts.
+      return new Promise((resolve, reject) => {
+        const onError = (err) => {
+          gatewayUiServer.removeListener('listening', onListening);
+          reject(err);
+        };
+        const onListening = () => {
+          gatewayUiServer.removeListener('error', onError);
+          resolve(uiSocket);
+        };
+        gatewayUiServer.once('error', onError);
+        gatewayUiServer.once('listening', onListening);
+        gatewayUiServer.listen(uiSocket);
+      });
+    }
+    try {
+      fs.mkdirSync(path.dirname(uiSocket), { recursive: true });
+      let existing = null;
+      try { existing = fs.lstatSync(uiSocket); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+      if (existing) {
+        if (existing.isSocket()) fs.unlinkSync(uiSocket);
+        else throw new Error(`ui socket path exists and is not a socket: ${uiSocket}`);
+      }
+    } catch (err) {
+      return Promise.reject(err);
+    }
+    return new Promise((resolve, reject) => {
+      const onError = (err) => {
+        gatewayUiServer.removeListener('listening', onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        gatewayUiServer.removeListener('error', onError);
+        try { fs.chmodSync(uiSocket, 0o660); } catch {}
+        resolve(uiSocket);
+      };
+      gatewayUiServer.once('error', onError);
+      gatewayUiServer.once('listening', onListening);
+      gatewayUiServer.listen(uiSocket);
+    });
+  }
+
+  function closeUiSocket() {
+    if (!gatewayUiServer || !gatewayUiServer.listening) return Promise.resolve();
+    return new Promise((resolve) => gatewayUiServer.close(() => resolve()));
+  }
+
+  return {
+    server,
+    gatewayServer,
+    gatewayUiServer,
+    listenGateway,
+    closeGateway,
+    listenUiSocket,
+    closeUiSocket,
+    wisp,
+    acl,
+  };
 }
 
 function usage() {
@@ -566,12 +673,16 @@ async function main(argv) {
   const configPath = values.config || path.join(__dirname, '..', 'config', 'config.json');
   const config = loadConfig(configPath);
   const logger = createLogger({ level: config.logging.level, version: VERSION });
+  const uiSocket = String(process.env.FN_GATEWAY_SOCKET || '').trim();
+  const uiPrefix = normalizeUiPrefix(process.env.FN_GATEWAY_PREFIX || DEFAULT_UI_PREFIX);
   const {
     server,
     listenGateway,
     closeGateway,
+    listenUiSocket,
+    closeUiSocket,
     wisp,
-  } = createGatewayServer({ config, logger, configPath });
+  } = createGatewayServer({ config, logger, configPath, uiSocket, uiPrefix });
 
   try {
     await listenManagement(server, config.listen.host, config.listen.port);
@@ -587,6 +698,17 @@ async function main(argv) {
     setupRequired: config.setupRequired === true,
     gatewayPort: config.gateway.port,
   });
+
+  if (uiSocket) {
+    try {
+      await listenUiSocket();
+      logger.info('ui_socket.listen', { path: uiSocket, prefix: uiPrefix });
+    } catch (err) {
+      // The loopback management port and external tunnel still work even if
+      // the fnOS app entry socket cannot be created.
+      logger.error('ui_socket.listen_failed', { errorCode: err.code || err.message, path: uiSocket });
+    }
+  }
 
   if (config.gateway.port > 0) {
     try {
@@ -612,6 +734,7 @@ async function main(argv) {
     Promise.all([
       new Promise((resolve) => server.close(() => resolve())),
       closeGateway(),
+      closeUiSocket(),
     ]).finally(() => process.exit(0));
     setTimeout(() => process.exit(1), 5000).unref();
   };
